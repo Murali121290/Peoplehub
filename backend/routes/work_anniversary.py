@@ -15,11 +15,26 @@ work_anniversary_bp = Blueprint(
 )
 
 
+def _resolve_employee(emp_identifier):
+    """Resolve an Employee by employee_id (code), primary key id, or user_id."""
+    if emp_identifier is None or str(emp_identifier).strip() == "":
+        return None
+    emp = Employee.query.filter_by(employee_id=str(emp_identifier).strip()).first()
+    if emp:
+        return emp
+    try:
+        int_id = int(emp_identifier)
+    except (TypeError, ValueError):
+        return None
+    return Employee.query.get(int_id) or Employee.query.filter_by(user_id=int_id).first()
+
+
 @work_anniversary_bp.route("/today", methods=["GET"])
 def get_today_work_anniversaries():
     today = date.today()
     sender_id_str = request.args.get("sender_id")
-    sender_id = int(sender_id_str) if sender_id_str and sender_id_str.isdigit() else None
+    sender_emp = _resolve_employee(sender_id_str)
+    sender_id = sender_emp.id if sender_emp else None
 
     employees = Employee.query.filter(
         Employee.joining_date.isnot(None),
@@ -90,10 +105,15 @@ def send_work_anniversary_wish():
         if not sender_id or not receiver_id or not message:
             return jsonify({"success": False, "error": "Missing required fields"}), 400
 
+        sender = _resolve_employee(sender_id)
+        receiver = Employee.query.get(int(receiver_id)) if str(receiver_id).isdigit() else _resolve_employee(receiver_id)
+        if not sender or not receiver:
+            return jsonify({"success": False, "error": "Sender or Receiver not found"}), 404
+
         today_start = datetime.combine(date.today(), datetime.min.time())
         existing = WorkAnniversaryWish.query.filter(
-            WorkAnniversaryWish.sender_id == sender_id,
-            WorkAnniversaryWish.receiver_id == receiver_id,
+            WorkAnniversaryWish.sender_id == sender.id,
+            WorkAnniversaryWish.receiver_id == receiver.id,
             WorkAnniversaryWish.created_at >= today_start
         ).first()
 
@@ -101,20 +121,14 @@ def send_work_anniversary_wish():
             return jsonify({"success": False, "error": "You have already sent anniversary wishes today."}), 400
 
         wish = WorkAnniversaryWish(
-            sender_id=sender_id,
-            receiver_id=receiver_id,
+            sender_id=sender.id,
+            receiver_id=receiver.id,
             message=message,
             status="Sent",
             thanked=False
         )
         db.session.add(wish)
         db.session.flush()
-
-        sender = Employee.query.get(sender_id)
-        receiver = Employee.query.get(receiver_id)
-
-        if not sender or not receiver:
-            return jsonify({"success": False, "error": "Sender or Receiver not found"}), 404
 
         sender_full_name = f"{sender.first_name} {sender.last_name}".strip()
         receiver_full_name = f"{receiver.first_name} {receiver.last_name}".strip()

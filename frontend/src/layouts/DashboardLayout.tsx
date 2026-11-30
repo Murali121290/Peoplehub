@@ -1,4 +1,4 @@
-import { API_URL } from "../config/api";
+import { API_URL, getProfileImageUrl } from "../config/api";
 import React, { useEffect, useRef, useState } from "react";
 import { useNavigate, useLocation } from "react-router-dom";
 import { useAuthStore } from "../store/authStore";
@@ -194,12 +194,15 @@ const DashboardLayout: React.FC<{ children: React.ReactNode }> = ({
 
   const employeeId = localStorage.getItem("employee_id");
   const userId = localStorage.getItem("user_id");
-  const profileImageUrl = `${BASE_URL}/employees/image/${employeeId}?v=${user?.image_version || 0}`;
   const popupKey = `attendance_popup_${userId}`;
 
   const currentEmployee = employees.find(
     (emp: any) => Number(emp.user_id) === Number(user?.id),
   );
+  const resolvedAvatarUrl = currentEmployee?.profile_image
+    ? getProfileImageUrl(currentEmployee.profile_image, currentEmployee.employee_id || employeeId)
+    : `${BASE_URL}/employees/image/${currentEmployee?.employee_id || employeeId}`;
+  const profileImageUrl = `${resolvedAvatarUrl}${resolvedAvatarUrl.includes("?") ? "&" : "?"}v=${user?.image_version || 0}`;
 
   const isMyBirthday = birthdayEmployees.some(
     (emp: any) => Number(emp.user_id) === Number(user?.id),

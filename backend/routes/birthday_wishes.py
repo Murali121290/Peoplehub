@@ -9,6 +9,20 @@ from extensions import socketio
 
 birthday_wishes_bp = Blueprint("birthday_wishes", __name__)
 
+def _resolve_employee(emp_identifier):
+    """Resolve an Employee by employee_id (code), primary key id, or user_id."""
+    if emp_identifier is None or str(emp_identifier).strip() == "":
+        return None
+    emp = Employee.query.filter_by(employee_id=str(emp_identifier).strip()).first()
+    if emp:
+        return emp
+    try:
+        int_id = int(emp_identifier)
+    except (TypeError, ValueError):
+        return None
+    return Employee.query.get(int_id) or Employee.query.filter_by(user_id=int_id).first()
+
+
 @birthday_wishes_bp.route("/", methods=["POST"])
 def send_birthday_wish():
     try:
@@ -20,11 +34,17 @@ def send_birthday_wish():
         if not sender_id or not receiver_id or not message:
             return jsonify({"success": False, "error": "Missing required fields"}), 400
 
+        # Resolve sender and receiver before DB insert so FK constraints use employees.id
+        sender = _resolve_employee(sender_id)
+        receiver = Employee.query.get(int(receiver_id)) if str(receiver_id).isdigit() else _resolve_employee(receiver_id)
+        if not sender or not receiver:
+            return jsonify({"success": False, "error": "Sender or Receiver not found"}), 404
+
         # One employee can send only one birthday wish per birthday (checked by date today)
         today_start = datetime.combine(date.today(), datetime.min.time())
         existing = BirthdayWish.query.filter(
-            BirthdayWish.sender_id == sender_id,
-            BirthdayWish.receiver_id == receiver_id,
+            BirthdayWish.sender_id == sender.id,
+            BirthdayWish.receiver_id == receiver.id,
             BirthdayWish.created_at >= today_start
         ).first()
 
@@ -32,21 +52,14 @@ def send_birthday_wish():
             return jsonify({"success": False, "error": "You have already sent birthday wishes today."}), 400
 
         wish = BirthdayWish(
-            sender_id=sender_id,
-            receiver_id=receiver_id,
+            sender_id=sender.id,
+            receiver_id=receiver.id,
             message=message,
             status="Sent",
             thanked=False
         )
         db.session.add(wish)
         db.session.flush() # populated wish.id
-
-        # Fetch sender and receiver employee records
-        sender = Employee.query.get(sender_id)
-        receiver = Employee.query.get(receiver_id)
-
-        if not sender or not receiver:
-            return jsonify({"success": False, "error": "Sender or Receiver not found"}), 404
 
         sender_full_name = f"{sender.first_name} {sender.last_name or ''}".strip()
         receiver_full_name = f"{receiver.first_name} {receiver.last_name or ''}".strip()
