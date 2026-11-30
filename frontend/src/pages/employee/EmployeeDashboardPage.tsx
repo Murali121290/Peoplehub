@@ -1570,9 +1570,9 @@ if (isHalfDayLeave(leave.total_days)) return false;
           const isTodayWeekend = todayDay === 0 || todayDay === 6;
           const isTodayLeaveOrHoliday = isApprovedLeaveOrHoliday(todayStr);
 
-          // If employee checked in today, daily evaluation is required upon checkout even on Saturdays, rest days, or holidays.
-          // Otherwise, if they did not check in, week-offs (Sundays/Saturdays) and leaves/holidays remain exempt.
-          const isExempt = (isTodayWeekend || isTodayLeaveOrHoliday) && !isCheckedIn;
+          // Week-off (Sat/Sun) and Holiday Checkout: If working on a week-off or holiday,
+          // never restrict or block checkout with evaluation requirements.
+          const isExempt = isTodayWeekend || isTodayLeaveOrHoliday;
 
           if (!isExempt) {
             const respStatus = String(resp.status || '').toLowerCase().trim();
