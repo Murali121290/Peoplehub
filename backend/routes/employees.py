@@ -2177,13 +2177,31 @@ def get_reporting_employees(user_id):
 
             # Check if there is an approved or pending one day wages request for this date (pick latest)
             from models.shift_request import ShiftRequest
-            wages_req = ShiftRequest.query.filter(
-                ShiftRequest.employee_id.in_([employee.id, employee.employee_id]),
+            import re
+            wages_candidates = ShiftRequest.query.filter(
+                ShiftRequest.employee_id == employee.employee_id,
                 ShiftRequest.request_type == "One Day Wages",
                 ShiftRequest.from_date <= date_to_check,
                 ShiftRequest.to_date >= date_to_check
-            ).order_by(ShiftRequest.id.desc()).first()
+            ).order_by(ShiftRequest.id.desc()).all()
+
+            wages_req = None
+            is_ot_wage = False
+            for w in wages_candidates:
+                is_ot = "Overtime Compensation" in (w.reason or "") or "Day(s) ODW" in (w.requested_shift or "")
+                if is_ot:
+                    ot_dates = set(re.findall(r'\b\d{4}-\d{2}-\d{2}\b', w.reason or ''))
+                    if str(date_to_check) in ot_dates:
+                        wages_req = w
+                        is_ot_wage = True
+                        break
+                else:
+                    wages_req = w
+                    is_ot_wage = False
+                    break
+
             wages_status = wages_req.status if wages_req else None
+            wages_type = "overtime" if is_ot_wage else ("standard" if wages_req else None)
             is_one_day_wages_final = (wages_req is not None and wages_req.status == "Approved")
 
             # Effective Work Mode check (PM mode support)
@@ -2448,6 +2466,9 @@ def get_reporting_employees(user_id):
                 "wages_status":
                     wages_status,
 
+                "wages_type":
+                    wages_type,
+
                 "leave_details": [
                     {
                         "leave_type": l.leave_type,
@@ -2474,13 +2495,20 @@ def get_reporting_employees(user_id):
 
                 from models.shift_request import ShiftRequest
                 wages_req = ShiftRequest.query.filter(
-                    ShiftRequest.employee_id.in_([employee.id, employee.employee_id]),
+                    ShiftRequest.employee_id == employee.employee_id,
                     ShiftRequest.request_type == "One Day Wages",
                     ShiftRequest.from_date <= w_date,
-                    ShiftRequest.to_date >= w_date
+                    ShiftRequest.to_date >= w_date,
+                    ~ShiftRequest.requested_shift.ilike("%ODW%"),
+                    ~ShiftRequest.requested_shift.ilike("%WAGES%"),
                 ).first()
 
-                if (w_attendance and (w_attendance.check_in is not None or w_attendance.card_check_in is not None)) or wages_req:
+                # Only include non-working day (Sat/Sun/Holiday) if the employee actually checked in (web or card)
+                # or has a specific non-overtime One Day Wages request for that day
+                has_worked_non_working = bool(
+                    w_attendance and (w_attendance.check_in is not None or w_attendance.card_check_in is not None)
+                )
+                if has_worked_non_working or (wages_req and w_attendance):
                     weekend_data = serialize_attendance(employee, w_date, is_one_day_wages=True)
                     if weekend_data:
                         result.append(weekend_data)
