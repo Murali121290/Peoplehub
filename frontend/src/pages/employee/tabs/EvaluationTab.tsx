@@ -1602,7 +1602,8 @@ export const EvaluationTab: React.FC = () => {
     if (showLoading) setIsRefreshing(true);
     try {
       // Secondary leave, holiday & attendance data loads concurrently in the background without blocking E2R UI
-      const loggedInUid = String(userId || user?.id || '').trim();
+      const loggedInUid = String(user?.id || userId || '').trim();
+      const loggedInEmpCode = String(userId || user?.employee_id || '').trim();
       Promise.all([
         apiService.get('/leaves/').catch(() => ({ data: [] })),
         apiService.get('/employee/holidays', { params: { month: currentMonth, year: currentYear } }).catch(() => ({ data: {} })),
@@ -1617,8 +1618,12 @@ export const EvaluationTab: React.FC = () => {
           : (Array.isArray(attRes?.data?.attendance) ? attRes.data.attendance : (Array.isArray(attRes?.data?.records) ? attRes.data.records : []));
         setDbApprovedLeaves(allLeaves);
         setDbHolidays(loadedHolidays);
-        if (loggedInUid) {
-          setDbAttendanceByUserId(prev => ({ ...prev, [loggedInUid]: loadedAtt }));
+        if (loggedInUid || loggedInEmpCode) {
+          setDbAttendanceByUserId(prev => ({
+            ...prev,
+            ...(loggedInUid ? { [loggedInUid]: loadedAtt } : {}),
+            ...(loggedInEmpCode ? { [loggedInEmpCode]: loadedAtt } : {}),
+          }));
         }
       }).catch(() => { });
 
@@ -3759,10 +3764,17 @@ export const EvaluationTab: React.FC = () => {
         String(user?.id || '').trim().toLowerCase()
       ].filter(Boolean);
 
-      // Strictly ensure that templates belonging to other managers are never set in this manager's desk
+      // Strictly ensure that templates belonging to other managers are never set in this manager's desk.
+      // If an explicit mgrCode was requested and has its own templates, prefer only that manager's templates.
+      const hasExplicitMgrTemplates = Boolean(
+        mgrCode && rawTemplates.some(t => String(t.manager_id || '').trim().toLowerCase() === cleanCode)
+      );
       const validTemplates: ManagerKpiTemplateRecord[] = rawTemplates.filter(t => {
+        const tMgr = String(t.manager_id || '').trim().toLowerCase();
+        if (hasExplicitMgrTemplates) {
+          return tMgr === cleanCode;
+        }
         if (!t.manager_id || t.manager_id === 'general') return true;
-        const tMgr = String(t.manager_id).trim().toLowerCase();
         return myIdList.includes(tMgr);
       });
 
@@ -3936,6 +3948,18 @@ export const EvaluationTab: React.FC = () => {
     setMgrAssignEmpIds(unassignedMembers.map((e: any) => String(e.employee_id || '')).filter(Boolean));
     setMgrCustomizeMembers(false);
     syncPeriodAndFormName(mgrPeriodType, mgrPeriodQuarter, mgrPeriodYear, mgrPeriodMonth, mgrPeriodFromDate, mgrPeriodToDate, mgrPeriodDueDate, mgrAssignTeamId, undefined, undefined, mgrSubFrequency, newMgrName);
+
+    // Reload Step 2 Team Form templates for the selected Reporting Manager (e.g. Rajkumar AR)
+    if (newMgrName && newMgrName !== 'all') {
+      const targetMgrEmp = dbEmployees.find((e: any) =>
+        `${e.first_name || ''} ${e.last_name || ''}`.trim().toLowerCase() === newMgrName.toLowerCase() ||
+        String(e.name || '').trim().toLowerCase() === newMgrName.toLowerCase()
+      );
+      const targetMgrCode = targetMgrEmp ? String(targetMgrEmp.employee_id || '') : '';
+      loadManagerDeskTemplates(targetMgrCode || undefined, mgrAssignTeamId);
+    } else {
+      loadManagerDeskTemplates(undefined, mgrAssignTeamId);
+    }
   };
 
   const handleSelectTemplate = (targetKey: string) => {
@@ -7229,8 +7253,12 @@ export const EvaluationTab: React.FC = () => {
         const matchedEmp = (dbEmployees || []).find((e: any) =>
           String(e.employee_id || '').trim().toLowerCase().replace(/^emp-?/i, '') === targetEmpClean
         );
-        const targetUid = String(matchedEmp?.user_id || userId || user?.id || '').trim();
-        const attList = dbAttendanceByUserId[targetUid] || [];
+        const targetUid = String(matchedEmp?.user_id || user?.id || userId || '').trim();
+        const attList =
+          dbAttendanceByUserId[targetUid] ||
+          dbAttendanceByUserId[targetEmp] ||
+          dbAttendanceByUserId[String(userId || '').trim()] ||
+          [];
         const attRec = attList.find((a: any) => String(a.date || a.attendance_date || '').split('T')[0] === curRec.date);
         if (attRec) {
           const webIn = attRec.check_in || attRec.checkIn;
@@ -23289,8 +23317,8 @@ export const EvaluationTab: React.FC = () => {
                             const mgrObj = uniqueManagers.find(m => m.name === newMgrName);
                             formsForThisMgr = mgrObj ? Array.from(mgrObj.forms) : [];
                             if (formsForThisMgr.length === 1) {
-                              // Automatically select the single form and load its deliverables!
-                              handleFormChange(formsForThisMgr[0]);
+                              // Automatically select the single form and load its deliverables for this exact manager!
+                              handleFormChange(formsForThisMgr[0], newMgrName);
                             } else {
                               setMgrEditSelectedFormTitle('all');
                             }
@@ -23324,17 +23352,35 @@ export const EvaluationTab: React.FC = () => {
                           }
                         };
 
-                        const handleFormChange = (newFormTitle: string) => {
+                        const handleFormChange = (newFormTitle: string, managerOverride?: string) => {
                           setMgrEditSelectedFormTitle(newFormTitle);
                           if (newFormTitle === 'all') return;
 
-                          // Find a response with this form title to reload its categories, cadence & members
-                          const sampleResp = deptResponses.find(r => String((r as any).form || r.periodName || '').trim() === newFormTitle);
+                          const effectiveMgrName = managerOverride !== undefined ? managerOverride : mgrEditSelectedManagerName;
+
+                          // Find a response matching BOTH the selected manager (if not 'all') and form title
+                          const sampleResp =
+                            (effectiveMgrName !== 'all'
+                              ? deptResponses.find(r =>
+                                  String((r as any).form || r.periodName || '').trim() === newFormTitle &&
+                                  String(r.reportingManager || (r as any).reporting_manager || (r as any).managerName || '').trim() === effectiveMgrName
+                                )
+                              : undefined) ||
+                            deptResponses.find(r => String((r as any).form || r.periodName || '').trim() === newFormTitle);
+
                           if (sampleResp) {
                             setMgrEditFormName((sampleResp as any).form || sampleResp.periodName || newFormTitle);
                             setMgrEditPeriod(sampleResp.periodName || (sampleResp as any).form || newFormTitle);
+                            if (sampleResp.cycleId) {
+                              setMgrEditCycleId(sampleResp.cycleId);
+                              const matchedCycle = cycles.find(c => c.id === sampleResp.cycleId);
+                              if (matchedCycle) setMgrEditTargetCycle(matchedCycle);
+                            }
 
-                            const rCats = (sampleResp as any).categories || (sampleResp as any).metrics_data?.categories;
+                            const rCats =
+                              (sampleResp as any).categories ||
+                              (sampleResp as any).metrics_data?.categories ||
+                              cycles.find(c => c.id === sampleResp.cycleId)?.categories;
                             if (rCats && Array.isArray(rCats) && rCats.length > 0) {
                               setMgrEditCategories(JSON.parse(JSON.stringify(rCats)));
                             }
@@ -23346,7 +23392,7 @@ export const EvaluationTab: React.FC = () => {
                             const formEmpIds = deptResponses
                               .filter(r => {
                                 const matchForm = String((r as any).form || r.periodName || '').trim() === newFormTitle;
-                                const matchMgr = mgrEditSelectedManagerName === 'all' || String(r.reportingManager || (r as any).reporting_manager || (r as any).managerName || '').trim() === mgrEditSelectedManagerName;
+                                const matchMgr = effectiveMgrName === 'all' || String(r.reportingManager || (r as any).reporting_manager || (r as any).managerName || '').trim() === effectiveMgrName;
                                 return matchForm && matchMgr;
                               })
                               .map(r => String(r.employeeId || r.employeeCode || ''))
