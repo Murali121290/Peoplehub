@@ -9137,9 +9137,15 @@ export const EvaluationTab: React.FC = () => {
     });
   }, [managerTeamResponses, dbEmployees]);
 
-  // Direct and Downline response partition counts
+  // Direct and Downline response partition counts (unique employees)
   const directResponsesCount = useMemo(() => {
-    return allDeduplicatedManagerResponses.filter(isResponseUnderMyDirectReview).length;
+    const uniq = new Set<string>();
+    allDeduplicatedManagerResponses.filter(isResponseUnderMyDirectReview).forEach(r => {
+      const { employeeCode, employeeName } = getEmployeeDisplayInfo(r);
+      const empKey = String(employeeCode || employeeName || r.id).trim().toLowerCase();
+      if (empKey) uniq.add(empKey);
+    });
+    return uniq.size;
   }, [allDeduplicatedManagerResponses, dbEmployees, userId, userCode, myCanonicalCode, currentDbUser]);
 
   const downlineResponsesCount = useMemo(() => {
@@ -9833,46 +9839,59 @@ export const EvaluationTab: React.FC = () => {
 
 
 
-  // Dynamic notification counts of evaluations and pending reviews per frequency tab
+  // Dynamic notification counts of unique employees and pending reviews per frequency tab
   const frequencyCounts = useMemo(() => {
-    let all = activeScopedResponsesForCards.length;
-    let allPending = 0;
-    let daily = 0;
-    let dailyPending = 0;
-    let weekly = 0;
-    let weeklyPending = 0;
-    let monthly = 0;
-    let monthlyPending = 0;
-    let quarterly = 0;
-    let quarterlyPending = 0;
-    let yearly = 0;
-    let yearlyPending = 0;
+    const allEmpMap = new Map<string, boolean>();
+    const dailyEmpMap = new Map<string, boolean>();
+    const weeklyEmpMap = new Map<string, boolean>();
+    const monthlyEmpMap = new Map<string, boolean>();
+    const quarterlyEmpMap = new Map<string, boolean>();
+    const yearlyEmpMap = new Map<string, boolean>();
+
+    const recordEmp = (bucket: Map<string, boolean>, empKey: string, isPending: boolean) => {
+      if (!empKey) return;
+      // Mark pending if ANY evaluation for this employee in this bucket is pending
+      bucket.set(empKey, Boolean(bucket.get(empKey)) || isPending);
+    };
 
     activeScopedResponsesForCards.forEach(r => {
+      const { employeeCode, employeeName } = getEmployeeDisplayInfo(r);
+      const empKey = String(employeeCode || employeeName || r.id).trim().toLowerCase();
       const isCompleted = r.managerScore != null || (r.status as string) === 'approved' || (r.status as string) === 'sm_final_approval';
       const isPending = !isCompleted;
-      if (isPending) allPending++;
+
+      recordEmp(allEmpMap, empKey, isPending);
 
       if (isDailyResponse(r)) {
-        daily++;
-        if (isPending) dailyPending++;
+        recordEmp(dailyEmpMap, empKey, isPending);
       } else if (isWeeklyResponse(r)) {
-        weekly++;
-        if (isPending) weeklyPending++;
+        recordEmp(weeklyEmpMap, empKey, isPending);
       } else if (isMonthlyResponse(r)) {
-        monthly++;
-        if (isPending) monthlyPending++;
+        recordEmp(monthlyEmpMap, empKey, isPending);
       } else if (isQuarterlyResponse(r)) {
-        quarterly++;
-        if (isPending) quarterlyPending++;
+        recordEmp(quarterlyEmpMap, empKey, isPending);
       } else if (isYearlyResponse(r)) {
-        yearly++;
-        if (isPending) yearlyPending++;
+        recordEmp(yearlyEmpMap, empKey, isPending);
       } else {
-        quarterly++;
-        if (isPending) quarterlyPending++;
+        recordEmp(quarterlyEmpMap, empKey, isPending);
       }
     });
+
+    const countPending = (bucket: Map<string, boolean>) =>
+      Array.from(bucket.values()).filter(Boolean).length;
+
+    const all = allEmpMap.size;
+    const allPending = countPending(allEmpMap);
+    const daily = dailyEmpMap.size;
+    const dailyPending = countPending(dailyEmpMap);
+    const weekly = weeklyEmpMap.size;
+    const weeklyPending = countPending(weeklyEmpMap);
+    const monthly = monthlyEmpMap.size;
+    const monthlyPending = countPending(monthlyEmpMap);
+    const quarterly = quarterlyEmpMap.size;
+    const quarterlyPending = countPending(quarterlyEmpMap);
+    const yearly = yearlyEmpMap.size;
+    const yearlyPending = countPending(yearlyEmpMap);
 
     return {
       all,
@@ -9894,7 +9913,7 @@ export const EvaluationTab: React.FC = () => {
       yearlyPending,
       yearlyCompleted: yearly - yearlyPending,
     };
-  }, [activeScopedResponsesForCards, cycles]);
+  }, [activeScopedResponsesForCards, cycles, dbEmployees]);
 
   const getEvaluationDateRange = (r: EvaluationResponse): { startDate: Date | null; endDate: Date | null } => {
     let start: Date | null = null;
@@ -13124,8 +13143,11 @@ export const EvaluationTab: React.FC = () => {
     const myColor = getTeamHeaderColor(cleanTeamName);
 
     const now = new Date();
-    const curMonth = now.getMonth();
-    const curYear = now.getFullYear();
+    const targetDate = now.getDate() <= 10
+      ? new Date(now.getFullYear(), now.getMonth() - 1, 1)
+      : now;
+    const curMonth = targetDate.getMonth();
+    const curYear = targetDate.getFullYear();
     const calMonth = curMonth + 1;
     const monthStart = new Date(curYear, curMonth, 1, 0, 0, 0, 0);
     const monthEnd = new Date(curYear, curMonth + 1, 0, 23, 59, 59, 999);
@@ -13277,8 +13299,11 @@ export const EvaluationTab: React.FC = () => {
 
   const periodDisplayLabel = (() => {
     const now = new Date();
+    const targetDate = now.getDate() <= 10
+      ? new Date(now.getFullYear(), now.getMonth() - 1, 1)
+      : now;
     const shortMonths = ['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec'];
-    return `${shortMonths[now.getMonth()]}'${String(now.getFullYear()).slice(-2)}`;
+    return `${shortMonths[targetDate.getMonth()]}'${String(targetDate.getFullYear()).slice(-2)}`;
   })();
 
   if (isPageLoading) {
@@ -19938,9 +19963,20 @@ export const EvaluationTab: React.FC = () => {
                     </div>
 
                     {/* People Counter Badge */}
-                    <div className="text-[11px] font-bold text-slate-600 bg-slate-100/80 px-2.5 py-1 rounded-md border border-slate-200/60 shrink-0 self-end md:self-auto">
-                      {reportFilteredResponses.length} {reportFilteredResponses.length === 1 ? 'person' : 'people'}
-                    </div>
+                    {(() => {
+                      const uniqPeople = new Set<string>();
+                      reportFilteredResponses.forEach(r => {
+                        const { employeeCode, employeeName } = getEmployeeDisplayInfo(r);
+                        const empKey = String(employeeCode || employeeName || r.id).trim().toLowerCase();
+                        if (empKey) uniqPeople.add(empKey);
+                      });
+                      const uniquePeopleCount = uniqPeople.size;
+                      return (
+                        <div className="text-[11px] font-bold text-slate-600 bg-slate-100/80 px-2.5 py-1 rounded-md border border-slate-200/60 shrink-0 self-end md:self-auto">
+                          {uniquePeopleCount} {uniquePeopleCount === 1 ? 'person' : 'people'}
+                        </div>
+                      );
+                    })()}
                   </div>
                 </div>
 

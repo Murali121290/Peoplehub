@@ -4286,6 +4286,37 @@ def get_manager_kpi_templates():
     except Exception as e:
         return jsonify({"error": str(e)}), 500
 
+_RUNTIME_KPI_KEYS = {
+    "actualValue", "actual_value",
+    "managerActualValue", "manager_actual_pm",
+    "earnedScore", "earned_score",
+    "employeeRemarks", "employee_remark",
+    "managerRemarks", "manager_remark",
+    "isInsufficient", "is_insufficient",
+    "waivedShortfall", "waived_shortfall",
+}
+
+
+def _sanitize_template_categories(categories):
+    """Strip runtime employee/manager scores and remarks from KPI templates/new assignments."""
+    if not isinstance(categories, list):
+        return categories
+    cleaned = []
+    for cat in categories:
+        if not isinstance(cat, dict):
+            cleaned.append(cat)
+            continue
+        new_cat = dict(cat)
+        if isinstance(new_cat.get("kpis"), list):
+            new_cat["kpis"] = [
+                {k: v for k, v in kpi.items() if k not in _RUNTIME_KPI_KEYS}
+                if isinstance(kpi, dict) else kpi
+                for kpi in new_cat["kpis"]
+            ]
+        cleaned.append(new_cat)
+    return cleaned
+
+
 @performance_bp.route("/kpi-templates/manager", methods=["POST"])
 @auth_required
 def save_manager_kpi_template():
@@ -4297,7 +4328,7 @@ def save_manager_kpi_template():
         template_name = str(data.get("template_name") or f"Form {template_key.replace('form_', '')}").strip()
         team_id = str(data.get("team_id") or "").strip()
         team_name = str(data.get("team_name") or "").strip()
-        categories = data.get("categories") or []
+        categories = _sanitize_template_categories(data.get("categories") or [])
         is_default = bool(data.get("is_default", False))
         status = str(data.get("status") or "draft").strip().lower()
 
@@ -4557,7 +4588,9 @@ def assign_kpi_metrics():
         employees = data.get("employees", [])
         
         # Accept categories (hierarchical tree) or metrics_data or fallback list
-        categories_data = data.get("categories") or data.get("metrics_data") or data.get("metrics") or []
+        categories_data = _sanitize_template_categories(
+            data.get("categories") or data.get("metrics_data") or data.get("metrics") or []
+        )
 
         if not employees:
             return jsonify({"error": "Please select at least one employee"}), 400
