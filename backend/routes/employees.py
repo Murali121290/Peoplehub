@@ -101,8 +101,8 @@ def get_profile_image_url(emp):
             return f"/uploads/{decoded}"
     except Exception:
         pass
-    emp_code = getattr(emp, "employee_id", None) or getattr(emp, "id", None)
-    return f"/api/employees/image/{emp_code}"
+    emp_code = getattr(emp, "employee_id", None)
+    return f"/api/employees/image/{emp_code}" if emp_code else None
 
 def save_profile_image_data(employee_id, filename, image_data):
     ext = os.path.splitext(filename or "profile.jpg")[1].lower() or ".jpg"
@@ -466,7 +466,7 @@ def get_employees():
 @employees_bp.route("/<int:employee_id>/document/<string:doc_type>", methods=["GET"])
 def download_employee_document(employee_id, doc_type):
     try:
-        employee = Employee.query.get(employee_id)
+        employee = Employee.query.filter_by(employee_id=str(employee_id)).first()
         if not employee:
             return jsonify({"error": "Employee not found"}), 404
             
@@ -1262,7 +1262,7 @@ def today_birthdays():
         if sender_id:
             from models.birthday_wish import BirthdayWish
             sender_emp = Employee.query.filter(Employee.employee_id == str(sender_id)).first()
-            actual_sender_pk = sender_emp.id if sender_emp else (int(sender_id) if str(sender_id).isdigit() else None)
+            actual_sender_pk = sender_emp.id if sender_emp else None
             if actual_sender_pk:
                 today_start = datetime.combine(today, datetime.min.time())
                 wishes = BirthdayWish.query.filter(
@@ -1305,6 +1305,7 @@ def today_anniversaries():
         return jsonify([
             {
                 "id": e.id,
+                "employee_id": e.employee_id,
                 "first_name": e.first_name,
                 "last_name": e.last_name,
                 "user_id": e.user_id,
@@ -3134,7 +3135,7 @@ def get_employee_details(employee_id):
 @employees_bp.route("/<int:employee_id>/status", methods=["POST"])
 def update_employee_status(employee_id):
     try:
-        employee = Employee.query.filter_by(employee_id=str(employee_id)).first() or Employee.query.get(employee_id)
+        employee = Employee.query.filter_by(employee_id=str(employee_id)).first()
         if not employee:
             return jsonify({
                 "success": False,

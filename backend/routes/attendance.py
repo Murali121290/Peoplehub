@@ -164,14 +164,9 @@ def get_effective_work_mode(employee, today_date=None) -> str:
     from models.shift_request import ShiftRequest
     if today_date is None:
         today_date = get_ist_today()
-    emp_ids = []
-    if employee.employee_id:
-        emp_ids.append(employee.employee_id)
-    if employee.id:
-        emp_ids.append(employee.id)
 
     approved_request = ShiftRequest.query.filter(
-        ShiftRequest.employee_id.in_(emp_ids),
+        ShiftRequest.employee_id == employee.employee_id,
         ShiftRequest.status == "Approved",
         ShiftRequest.from_date <= today_date,
         ShiftRequest.to_date >= today_date
@@ -243,14 +238,8 @@ def check_in():
         today_date = get_ist_today()
 
         # Check if there is an approved shift or WFH request for today
-        emp_ids = []
-        if employee.employee_id:
-            emp_ids.append(employee.employee_id)
-        if employee.id:
-            emp_ids.append(employee.id)
-
         approved_request = ShiftRequest.query.filter(
-            ShiftRequest.employee_id.in_(emp_ids),
+            ShiftRequest.employee_id == employee.employee_id,
             ShiftRequest.status == "Approved",
             ShiftRequest.from_date <= today_date,
             ShiftRequest.to_date >= today_date
@@ -1666,7 +1655,7 @@ def check_overtime_odw_eligibility():
         # Find which specific 12-hour dates have ALREADY been approved or are pending
         import re
         odw_requests = ShiftRequest.query.filter(
-            ShiftRequest.employee_id.in_([employee.employee_id, employee.id]),
+            ShiftRequest.employee_id == employee.employee_id,
             ShiftRequest.request_type == "One Day Wages",
             ShiftRequest.from_date >= cycle_start,
             ShiftRequest.to_date <= cycle_end
@@ -1754,7 +1743,7 @@ def check_overtime_odw_eligibility():
 @attendance_bp.route("/history/<int:user_id>")
 def attendance_history(user_id):
 
-    employee = Employee.query.filter_by(user_id=user_id).first() or Employee.query.filter_by(employee_id=str(user_id)).first() or Employee.query.get(user_id)
+    employee = Employee.query.filter_by(user_id=user_id).first() or Employee.query.filter_by(employee_id=str(user_id)).first()
     if not employee:
         return jsonify([])
 
@@ -4782,11 +4771,7 @@ def submit_regularization(employee_id):
         target_date = datetime.strptime(target_date_str, "%Y-%m-%d").date()
 
         from models.employee import Employee
-        emp = Employee.query.get(employee_id)
-        if not emp:
-            emp = Employee.query.filter_by(employee_id=str(employee_id)).first()
-        if not emp:
-            emp = Employee.query.filter_by(user_id=employee_id).first()
+        emp = Employee.query.filter_by(employee_id=str(employee_id)).first() or Employee.query.filter_by(user_id=employee_id).first() or Employee.query.get(employee_id)
         if not emp:
             return jsonify({"success": False, "error": "Employee not found"}), 404
 
@@ -4986,11 +4971,7 @@ def apply_leave_for_absent_day(employee_id):
         target_date = datetime.strptime(target_date_str, "%Y-%m-%d").date()
 
         from models.employee import Employee
-        emp = Employee.query.get(employee_id)
-        if not emp:
-            emp = Employee.query.filter_by(employee_id=str(employee_id)).first()
-        if not emp:
-            emp = Employee.query.filter_by(user_id=employee_id).first()
+        emp = Employee.query.filter_by(employee_id=str(employee_id)).first() or Employee.query.filter_by(user_id=employee_id).first() or Employee.query.get(employee_id)
         if not emp:
             return jsonify({"success": False, "error": "Employee not found"}), 404
 
@@ -5099,7 +5080,7 @@ def accept_lop(employee_id):
         target_date = datetime.strptime(target_date_str, "%Y-%m-%d").date()
 
         from models.employee import Employee
-        emp = Employee.query.get(employee_id) or Employee.query.filter_by(user_id=employee_id).first() or Employee.query.filter_by(employee_id=str(employee_id)).first()
+        emp = Employee.query.filter_by(employee_id=str(employee_id)).first() or Employee.query.filter_by(user_id=employee_id).first() or Employee.query.get(employee_id)
         if not emp:
             return jsonify({"success": False, "error": "Employee not found"}), 404
 
@@ -5335,7 +5316,7 @@ def reply_clarification(employee_id):
             target_date = get_last_working_day()
 
         from models.employee import Employee
-        emp = Employee.query.get(employee_id) or Employee.query.filter_by(user_id=employee_id).first() or Employee.query.filter_by(employee_id=str(employee_id)).first()
+        emp = Employee.query.filter_by(employee_id=str(employee_id)).first() or Employee.query.filter_by(user_id=employee_id).first() or Employee.query.get(employee_id)
         if not emp:
             return jsonify({"success": False, "error": "Employee not found"}), 404
 

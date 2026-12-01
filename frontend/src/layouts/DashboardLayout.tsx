@@ -373,7 +373,7 @@ const DashboardLayout: React.FC<{ children: React.ReactNode }> = ({
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({
           sender_id: Number(senderId),
-          receiver_id: emp.id,
+          receiver_id: emp.employee_id,
           message: customMessage,
         }),
       });
@@ -403,7 +403,7 @@ const DashboardLayout: React.FC<{ children: React.ReactNode }> = ({
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({
           sender_id: Number(senderId),
-          receiver_id: emp.id,
+          receiver_id: emp.employee_id,
           message: customMessage,
         }),
       });

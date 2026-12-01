@@ -564,7 +564,7 @@ export const ProfileTab: React.FC<ProfileTabProps> = ({ employeeId, initialEditi
     const loadingToastId = toast.loading(`Downloading ${label}...`);
     try {
       const token = localStorage.getItem("token");
-      const res = await axios.get(`${BASE_URL}/employees/${profile.id}/document/${name}`, {
+      const res = await axios.get(`${BASE_URL}/employees/${profile.employee_id}/document/${name}`, {
         responseType: "blob",
         headers: { Authorization: `Bearer ${token}` }
       });

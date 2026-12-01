@@ -36,7 +36,7 @@ def send_birthday_wish():
 
         # Resolve sender and receiver before DB insert so FK constraints use employees.id
         sender = _resolve_employee(sender_id)
-        receiver = Employee.query.get(int(receiver_id)) if str(receiver_id).isdigit() else _resolve_employee(receiver_id)
+        receiver = _resolve_employee(receiver_id)
         if not sender or not receiver:
             return jsonify({"success": False, "error": "Sender or Receiver not found"}), 404
 
@@ -86,7 +86,7 @@ def send_birthday_wish():
             "related_id": wish.id,
             "related_type": "birthday_wish",
             "thanked": False,
-            "sender_employee_id": sender_id
+            "sender_employee_id": sender.employee_id or sender_id
         }
 
         # Emit birthday_wish_sent to receiver's socket room
@@ -150,14 +150,14 @@ def send_thanks(wish_id):
             "related_id": wish_id,
             "related_type": "birthday_thanks",
             "thanked": True,
-            "sender_employee_id": wish.receiver_id # sender of thanks is receiver of wish
+            "sender_employee_id": receiver.employee_id or wish.receiver_id # sender of thanks is receiver of wish
         }
 
         # Emit birthday_thanks_sent to sender's socket room
         socketio.emit(
             "birthday_thanks_sent",
             notif_dict,
-            to=str(wish.sender_id)
+            to=str(sender.employee_id or wish.sender_id)
         )
 
         return jsonify({

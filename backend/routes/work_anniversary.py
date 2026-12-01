@@ -106,7 +106,7 @@ def send_work_anniversary_wish():
             return jsonify({"success": False, "error": "Missing required fields"}), 400
 
         sender = _resolve_employee(sender_id)
-        receiver = Employee.query.get(int(receiver_id)) if str(receiver_id).isdigit() else _resolve_employee(receiver_id)
+        receiver = _resolve_employee(receiver_id)
         if not sender or not receiver:
             return jsonify({"success": False, "error": "Sender or Receiver not found"}), 404
 
@@ -153,7 +153,7 @@ def send_work_anniversary_wish():
             "related_id": wish.id,
             "related_type": "anniversary_wish",
             "thanked": False,
-            "sender_employee_id": sender_id
+            "sender_employee_id": sender.employee_id or sender_id
         }
 
         try:
@@ -218,14 +218,14 @@ def send_anniversary_thanks(wish_id):
             "related_id": wish_id,
             "related_type": "anniversary_thanks",
             "thanked": True,
-            "sender_employee_id": wish.receiver_id
+            "sender_employee_id": receiver.employee_id or wish.receiver_id
         }
 
         try:
             socketio.emit(
                 "anniversary_thanks_sent",
                 notif_dict,
-                to=str(wish.sender_id)
+                to=str(sender.employee_id or wish.sender_id)
             )
         except Exception as se:
             print("Socket emit anniversary_thanks_sent failed:", se)

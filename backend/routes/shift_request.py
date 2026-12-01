@@ -467,11 +467,6 @@ def get_employee_requests(
     from models.employee import Employee
     emp_code = str(employee_id).strip()
     emp = Employee.query.filter(Employee.employee_id == emp_code).first()
-    if not emp:
-        try:
-            emp = Employee.query.get(int(emp_code))
-        except (ValueError, TypeError):
-            pass
 
     if not emp:
         return jsonify([])

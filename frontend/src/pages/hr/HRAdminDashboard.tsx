@@ -627,7 +627,7 @@ export default function HRAdminDashboard() {
       // Determine method and URL based on edit mode
       const method = isEditMode ? "PATCH" : "POST";
       const url = isEditMode
-        ? `${BASE_URL}/employees/${newEmp.employee_id || newEmp.id}`
+        ? `${BASE_URL}/employees/${newEmp.employee_id}`
         : `${BASE_URL}/employees/`;
 
       const token = localStorage.getItem("token");
@@ -674,7 +674,7 @@ export default function HRAdminDashboard() {
     setIsActionLoading(true);
     try {
       const token = localStorage.getItem("token");
-      const response = await fetch(`${BASE_URL}/employees/${employee.employee_id || employee.id}`, {
+      const response = await fetch(`${BASE_URL}/employees/${employee.employee_id}`, {
         headers: token ? { Authorization: `Bearer ${token}` } : {},
       });
       const fullEmployee = await response.json();
@@ -735,8 +735,8 @@ export default function HRAdminDashboard() {
   };
 
   const handleEditDetailedProfile = (employee: any) => {
-    if (employee && (employee.employee_id || employee.id)) {
-      setDetailedEditEmployeeId(employee.employee_id || employee.id);
+    if (employee && employee.employee_id) {
+      setDetailedEditEmployeeId(employee.employee_id);
       setDetailedEditOpen(true);
     }
   };
@@ -747,7 +747,7 @@ export default function HRAdminDashboard() {
     try {
       const token = localStorage.getItem("token");
       const response = await fetch(
-        `${BASE_URL}/employees/${currentEmployee.employee_id || currentEmployee.id}`,
+        `${BASE_URL}/employees/${currentEmployee.employee_id}`,
         {
           method: "PATCH",
           headers: { 

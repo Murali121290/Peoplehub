@@ -83,7 +83,7 @@ const NewHireTab: React.FC<{ employees: any[] }> = ({ employees }) => {
                 <div className="flex items-center justify-between mb-4">
                   {/* Avatar / Profile Pic */}
                   <img
-                    src={getProfileImageUrl(emp.profile_image, emp.employee_id || emp.id)}
+                    src={getProfileImageUrl(emp.profile_image, emp.employee_id)}
                     alt={`${emp.first_name} ${emp.last_name}`}
                     className="w-12 h-12 rounded-2xl object-cover border border-neutral-100 bg-neutral-50"
                     onError={(e) => {
@@ -858,7 +858,7 @@ if (isHalfDayLeave(leave.total_days)) return false;
         const targetWorkMode = directMode || (wantsToChangeMode ? "WFH" : (currentEmployee?.work_mode || "Flexible"));
 
         const payload = {
-          employee_id: currentEmployee.employee_id || currentEmployee.id,
+          employee_id: currentEmployee.employee_id,
           employee_name: `${currentEmployee.first_name} ${currentEmployee.last_name}`,
           current_shift: todayActiveShift || targetShift,
           requested_shift: targetShift,
@@ -927,7 +927,7 @@ if (isHalfDayLeave(leave.total_days)) return false;
         const todayStr = new Date().toLocaleDateString("en-CA");
 
         const payload = {
-          employee_id: currentEmployee.employee_id || currentEmployee.id,
+          employee_id: currentEmployee.employee_id,
           employee_name: `${currentEmployee.first_name} ${currentEmployee.last_name}`,
           current_shift: todayActiveShift,
           requested_shift: targetShift,
@@ -1013,7 +1013,7 @@ if (isHalfDayLeave(leave.total_days)) return false;
         return Boolean(uEmpId && eEmpId === uEmpId);
       }) || currentEmployee;
 
-      // Auto-correct stale numeric employee.id in localStorage if needed
+      // Auto-correct stale numeric employee DB id in localStorage if needed
       if (currentDbUser?.employee_id && localStorage.getItem("employee_id") !== String(currentDbUser.employee_id)) {
         localStorage.setItem("employee_id", String(currentDbUser.employee_id));
       }
@@ -2557,7 +2557,7 @@ if (isHalfDayLeave(leave.total_days)) return false;
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({
           sender_id: Number(senderId),
-          receiver_id: emp.id,
+          receiver_id: emp.employee_id,
           message: customMessage,
         }),
       });
@@ -2586,7 +2586,7 @@ if (isHalfDayLeave(leave.total_days)) return false;
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({
           sender_id: Number(senderId),
-          receiver_id: emp.id,
+          receiver_id: emp.employee_id,
           message: customMessage,
         }),
       });
@@ -3170,9 +3170,9 @@ if (isHalfDayLeave(leave.total_days)) return false;
             <div className="max-w-7xl mx-auto px-4 sm:px-6 lg:px-8">
               <div className="flex items-center justify-between h-16">
                 <div className="flex items-center gap-3">
-                  {/* {currentEmployee?.id ? (
+                  {/* {currentEmployee?.employee_id ? (
                     <img
-                      src={`${API_URL}/api/employees/image/${currentEmployee.id}`}
+                      src={`${API_URL}/api/employees/image/${currentEmployee.employee_id}`}
                       alt="Profile"
                       className="w-10 h-10 rounded-full object-cover border-2 border-primary-200 shadow-sm"
                       onError={(e) => {
@@ -3320,7 +3320,7 @@ if (isHalfDayLeave(leave.total_days)) return false;
       {pendingClarifications.length > 0 && currentEmployee && (
         <EmployeeClarificationModal
           pendingItems={pendingClarifications}
-          userId={Number(currentEmployee.id)}
+          userId={Number(currentEmployee.employee_id)}
           onSubmitted={() => loadPendingClarifications()}
         />
       )}
