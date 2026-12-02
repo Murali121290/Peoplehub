@@ -2100,7 +2100,10 @@ def delete_leave_policy(policy_id):
 def get_employee_balances(employee_id):
     try:
         from models.leave import EmployeeLeaveBalance
-        balances = EmployeeLeaveBalance.query.filter_by(employee_id=employee_id).all()
+        from models.employee import Employee
+        emp = Employee.query.filter_by(employee_id=str(employee_id)).first() or Employee.query.get(employee_id)
+        target_emp_pk = emp.id if emp else employee_id
+        balances = EmployeeLeaveBalance.query.filter_by(employee_id=target_emp_pk).all()
         
         # Clean up duplicates in database if they exist
         seen_types = {}
@@ -2125,12 +2128,10 @@ def get_employee_balances(employee_id):
                 db.session.delete(dup)
             db.session.commit()
             # Reload balances after deduplication
-            balances = EmployeeLeaveBalance.query.filter_by(employee_id=employee_id).all()
+            balances = EmployeeLeaveBalance.query.filter_by(employee_id=target_emp_pk).all()
 
         if not balances:
             from models.leave import LeavePolicy
-            from models.employee import Employee
-            emp = Employee.query.get(employee_id)
             if emp:
                 policies = LeavePolicy.query.all()
                 for pol in policies:
@@ -2166,18 +2167,21 @@ def get_employee_balances(employee_id):
 def update_employee_balances(employee_id):
     try:
         from models.leave import EmployeeLeaveBalance
+        from models.employee import Employee
+        emp = Employee.query.filter_by(employee_id=str(employee_id)).first() or Employee.query.get(employee_id)
+        target_emp_pk = emp.id if emp else employee_id
         data = request.get_json()
         
         for leave_type, available in data.items():
             balance = EmployeeLeaveBalance.query.filter_by(
-                employee_id=employee_id,
+                employee_id=target_emp_pk,
                 leave_type=leave_type
             ).first()
             if balance:
                 balance.available = float(available)
             else:
                 balance = EmployeeLeaveBalance(
-                    employee_id=employee_id,
+                    employee_id=target_emp_pk,
                     leave_type=leave_type,
                     available=float(available)
                 )

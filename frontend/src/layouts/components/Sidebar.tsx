@@ -11,6 +11,7 @@ import { Button } from '../../components/ui/Button';
 import { useIsDesktop } from '../hooks/useIsDesktop';
 import { socket } from "../../services/socket";
 import { getEmployees } from "../../services/employeesCache";
+import { checkManagerMatch, getRecursiveReportingIdentifiers, isRequestUnderManager } from "../../utils/reportingUtils";
 
 interface SidebarProps {
   sidebarItems: any[];
@@ -26,48 +27,6 @@ const reportLinks = [
   { name: "Schedule Report", icon: DocumentChartBarIcon, path: "/reports/schedule", state: { tab: "schedule" } },
   { name: "Team Schedule", icon: ClockIcon, path: "/reports/today-schedule", state: { tab: "today" } },
 ];
-
-const checkManagerMatch = (reportingManager: string | null | undefined, managerFullName: string | null | undefined): boolean => {
-  if (!reportingManager || !managerFullName) return false;
-  const repManagerClean = reportingManager.replace(/\s+/g, " ").trim().toLowerCase();
-  const managerName = managerFullName.replace(/\s+/g, " ").trim().toLowerCase();
-
-  if (repManagerClean === managerName) return true;
-  const repParts = repManagerClean.split(/\s+/);
-  const mgParts = managerName.split(/\s+/);
-
-  if (repParts.length === 1 && mgParts.length > 0 && mgParts[0] === repParts[0]) return true;
-  if (mgParts.length === 1 && repParts.length > 0 && repParts[0] === mgParts[0]) return true;
-  return false;
-};
-
-const getRecursiveReportingIdentifiers = (managerFullName: string, employeesList: any[]): Set<string> => {
-  const allowed = new Set<string>();
-  if (!managerFullName || !employeesList.length) return allowed;
-
-  const queue: string[] = [managerFullName];
-  const visitedManagers = new Set<string>([managerFullName.trim().toLowerCase()]);
-
-  while (queue.length > 0) {
-    const currentMgr = queue.shift()!;
-    for (const emp of employeesList) {
-      if (checkManagerMatch(emp.reporting_manager, currentMgr)) {
-        const empFullName = `${emp.first_name || ""} ${emp.last_name || ""}`.trim() || emp.name || "";
-
-        if (emp.employee_id) allowed.add(String(emp.employee_id).toLowerCase());
-        if (empFullName) allowed.add(empFullName.toLowerCase());
-
-        const empFullNameClean = empFullName.toLowerCase();
-        if (empFullNameClean && !visitedManagers.has(empFullNameClean)) {
-          visitedManagers.add(empFullNameClean);
-          queue.push(empFullName);
-        }
-      }
-    }
-  }
-
-  return allowed;
-};
 
 const Sidebar: React.FC<SidebarProps> = ({
   sidebarItems,
@@ -321,15 +280,14 @@ const Sidebar: React.FC<SidebarProps> = ({
 
           let reportingIdentifiers = new Set<string>();
           if (user?.full_name && !isAdmin && Array.isArray(employees)) {
-            reportingIdentifiers = getRecursiveReportingIdentifiers(user.full_name, employees);
+            reportingIdentifiers = getRecursiveReportingIdentifiers(user.full_name, employees, user?.employee_id);
           }
 
           const filterByManager = (req: any): boolean => {
             if (isAdmin) return true;
-            if (checkManagerMatch(req.reporting_manager, user?.full_name) || checkManagerMatch(req.handover_to, user?.full_name)) return true;
-            if (req.employee_id && reportingIdentifiers.has(String(req.employee_id).toLowerCase())) return true;
-            if (req.employee_name && reportingIdentifiers.has(String(req.employee_name).trim().toLowerCase())) return true;
-            return false;
+            return isRequestUnderManager(req, user, reportingIdentifiers, Array.isArray(employees) ? employees : [], {
+              checkHandover: true,
+            });
           };
 
           const todayDate = new Date(new Date().getTime() - new Date().getTimezoneOffset() * 60000);

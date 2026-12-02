@@ -141,7 +141,7 @@ def create_user():
         employee_id = data.get("employee_id")
 
         if employee_id:
-            employee = Employee.query.get(employee_id)
+            employee = Employee.query.filter_by(employee_id=str(employee_id)).first() or Employee.query.get(employee_id)
             if employee:
                 employee.user_id = user.id
                 db.session.commit()

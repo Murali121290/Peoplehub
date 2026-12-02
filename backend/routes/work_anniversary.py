@@ -15,11 +15,26 @@ work_anniversary_bp = Blueprint(
 )
 
 
+def _resolve_employee(emp_identifier):
+    """Resolve an Employee by employee_id (code), primary key id, or user_id."""
+    if emp_identifier is None or str(emp_identifier).strip() == "":
+        return None
+    emp = Employee.query.filter_by(employee_id=str(emp_identifier).strip()).first()
+    if emp:
+        return emp
+    try:
+        int_id = int(emp_identifier)
+    except (TypeError, ValueError):
+        return None
+    return Employee.query.get(int_id) or Employee.query.filter_by(user_id=int_id).first()
+
+
 @work_anniversary_bp.route("/today", methods=["GET"])
 def get_today_work_anniversaries():
     today = date.today()
     sender_id_str = request.args.get("sender_id")
-    sender_id = int(sender_id_str) if sender_id_str and sender_id_str.isdigit() else None
+    sender_emp = _resolve_employee(sender_id_str)
+    sender_id = sender_emp.id if sender_emp else None
 
     employees = Employee.query.filter(
         Employee.joining_date.isnot(None),
@@ -90,25 +105,15 @@ def send_work_anniversary_wish():
         if not sender_id or not receiver_id or not message:
             return jsonify({"success": False, "error": "Missing required fields"}), 400
 
-        # Resolve sender & receiver by employee_id or primary key id
-        sender = Employee.query.filter(Employee.employee_id == str(sender_id)).first()
-        if not sender:
-            sender = Employee.query.get(sender_id)
-
-        receiver = Employee.query.get(receiver_id)
-        if not receiver:
-            receiver = Employee.query.filter(Employee.employee_id == str(receiver_id)).first()
-
+        sender = _resolve_employee(sender_id)
+        receiver = _resolve_employee(receiver_id)
         if not sender or not receiver:
             return jsonify({"success": False, "error": "Sender or Receiver not found"}), 404
 
-        actual_sender_id = sender.id
-        actual_receiver_id = receiver.id
-
         today_start = datetime.combine(date.today(), datetime.min.time())
         existing = WorkAnniversaryWish.query.filter(
-            WorkAnniversaryWish.sender_id == actual_sender_id,
-            WorkAnniversaryWish.receiver_id == actual_receiver_id,
+            WorkAnniversaryWish.sender_id == sender.id,
+            WorkAnniversaryWish.receiver_id == receiver.id,
             WorkAnniversaryWish.created_at >= today_start
         ).first()
 
@@ -116,8 +121,8 @@ def send_work_anniversary_wish():
             return jsonify({"success": False, "error": "You have already sent anniversary wishes today."}), 400
 
         wish = WorkAnniversaryWish(
-            sender_id=actual_sender_id,
-            receiver_id=actual_receiver_id,
+            sender_id=sender.id,
+            receiver_id=receiver.id,
             message=message,
             status="Sent",
             thanked=False
@@ -148,7 +153,7 @@ def send_work_anniversary_wish():
             "related_id": wish.id,
             "related_type": "anniversary_wish",
             "thanked": False,
-            "sender_employee_id": sender_id
+            "sender_employee_id": sender.employee_id or sender_id
         }
 
         try:
@@ -213,14 +218,14 @@ def send_anniversary_thanks(wish_id):
             "related_id": wish_id,
             "related_type": "anniversary_thanks",
             "thanked": True,
-            "sender_employee_id": wish.receiver_id
+            "sender_employee_id": receiver.employee_id or wish.receiver_id
         }
 
         try:
             socketio.emit(
                 "anniversary_thanks_sent",
                 notif_dict,
-                to=str(wish.sender_id)
+                to=str(sender.employee_id or wish.sender_id)
             )
         except Exception as se:
             print("Socket emit anniversary_thanks_sent failed:", se)

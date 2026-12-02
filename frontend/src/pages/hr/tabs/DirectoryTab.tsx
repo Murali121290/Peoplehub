@@ -115,7 +115,7 @@ const DirectoryTab: React.FC<DirectoryTabProps> = ({
     } else {
       try {
         const token = localStorage.getItem("token");
-        const response = await fetch(`${BASE_URL}/employees/${emp.id}/status`, {
+        const response = await fetch(`${BASE_URL}/employees/${emp.employee_id}/status`, {
           method: "POST",
           headers: {
             "Content-Type": "application/json",
@@ -145,7 +145,7 @@ const DirectoryTab: React.FC<DirectoryTabProps> = ({
     setIsStatusSubmitting(true);
     try {
       const token = localStorage.getItem("token");
-      const response = await fetch(`${BASE_URL}/employees/${deactivateEmp.id}/status`, {
+      const response = await fetch(`${BASE_URL}/employees/${deactivateEmp.employee_id}/status`, {
         method: "POST",
         headers: {
           "Content-Type": "application/json",

@@ -101,7 +101,8 @@ def get_profile_image_url(emp):
             return f"/uploads/{decoded}"
     except Exception:
         pass
-    return f"/api/employees/image/{emp.id}"
+    emp_code = getattr(emp, "employee_id", None)
+    return f"/api/employees/image/{emp_code}" if emp_code else None
 
 def save_profile_image_data(employee_id, filename, image_data):
     ext = os.path.splitext(filename or "profile.jpg")[1].lower() or ".jpg"
@@ -261,6 +262,7 @@ def create_employee():
             profile_image=image_data,
 
             reporting_manager=data.get("reporting_manager"),
+            reporting_manager_id=(data.get("reporting_manager_id") or "").strip() or None,
 
             joining_date=joining_date,
             shift_timing=data.get("shift_timing"),
@@ -346,13 +348,16 @@ def get_employees():
 
     employees = [e for e in get_all_employees_cached(force=fresh) if (e.status or "").lower() != "inactive"]
 
-    # Build a fast lookup map of manager full name -> employee_id from active employees
+    # Build a fast lookup map of unique manager full name -> employee_id from active employees
     manager_id_map = {}
     for e in employees:
         if e.employee_id:
             full_name = f"{e.first_name or ''} {e.last_name or ''}".strip().lower()
             if full_name:
-                manager_id_map[full_name] = str(e.employee_id)
+                if full_name in manager_id_map:
+                    manager_id_map[full_name] = None  # Ambiguous duplicate name
+                else:
+                    manager_id_map[full_name] = str(e.employee_id)
 
     today = date.today()
     user_ids = [e.user_id for e in employees if e.user_id]
@@ -398,8 +403,12 @@ def get_employees():
         role_id = user.role_id if user else None
         team_id = emp.team_id or (user.team_id if user else None)
 
-        mgr_name_clean = (emp.reporting_manager or "").strip().lower()
-        resolved_mgr_id = manager_id_map.get(mgr_name_clean, "")
+        explicit_mgr_id = (getattr(emp, "reporting_manager_id", None) or "").strip()
+        if explicit_mgr_id:
+            resolved_mgr_id = explicit_mgr_id
+        else:
+            mgr_name_clean = (emp.reporting_manager or "").strip().lower()
+            resolved_mgr_id = manager_id_map.get(mgr_name_clean) or ""
 
         if emp.joining_date and today < emp.joining_date:
             status = "Not Joined"
@@ -465,7 +474,7 @@ def get_employees():
 @employees_bp.route("/<int:employee_id>/document/<string:doc_type>", methods=["GET"])
 def download_employee_document(employee_id, doc_type):
     try:
-        employee = Employee.query.get(employee_id)
+        employee = Employee.query.filter_by(employee_id=str(employee_id)).first()
         if not employee:
             return jsonify({"error": "Employee not found"}), 404
             
@@ -531,9 +540,9 @@ def download_employee_document(employee_id, doc_type):
 @employees_bp.route("/<int:employee_id>", methods=["GET"])
 def get_employee(employee_id):
 
-    employee = Employee.query.get(employee_id)
+    employee = Employee.query.filter_by(employee_id=str(employee_id)).first()
     if not employee:
-        employee = Employee.query.filter_by(employee_id=str(employee_id)).first()
+        employee = Employee.query.get(employee_id)
 
     if not employee:
         return jsonify({
@@ -566,6 +575,7 @@ def get_employee(employee_id):
     ),
 
     "reporting_manager": employee.reporting_manager,
+    "reporting_manager_id": getattr(employee, "reporting_manager_id", None),
 
     "salary": employee.salary,
 
@@ -700,14 +710,12 @@ def get_employee(employee_id):
 )
 def get_employee_image(employee_id):
     emp_code = str(employee_id).strip()
-    employee = None
-    if emp_code.isdigit():
+    employee = Employee.query.filter_by(employee_id=emp_code).first()
+    if not employee and emp_code.isdigit():
         try:
             employee = Employee.query.get(int(emp_code))
         except Exception:
             employee = None
-    if not employee:
-        employee = Employee.query.filter_by(employee_id=emp_code).first()
 
     if not employee:
         return jsonify({
@@ -727,7 +735,7 @@ def get_employee_image(employee_id):
             ext = os.path.splitext(full_path)[1].lower()
             mimetype = "image/png" if ext == ".png" else "image/jpeg"
             resp = send_file(full_path, mimetype=mimetype)
-            resp.headers["Cache-Control"] = "public, max-age=604800, immutable"
+            resp.headers["Cache-Control"] = "public, max-age=0, must-revalidate"
             return resp
         # If the specific file is not yet on disk, return default avatar gracefully instead of 404
         from utils.compat import current_app, send_file
@@ -744,7 +752,7 @@ def get_employee_image(employee_id):
         employee.profile_image,
         mimetype="image/jpeg"
     )
-    resp.headers["Cache-Control"] = "public, max-age=86400, immutable"
+    resp.headers["Cache-Control"] = "public, max-age=0, must-revalidate"
     return resp
 
 # ======================================
@@ -768,7 +776,7 @@ def update_employee_profile(employee_id):
         if not is_hr_or_admin:
             employee = Employee.query.filter_by(user_id=current_user.id).first()
         else:
-            employee = Employee.query.get(employee_id)
+            employee = Employee.query.filter_by(employee_id=str(employee_id)).first() or Employee.query.get(employee_id)
 
         if not employee:
             return jsonify({
@@ -825,8 +833,11 @@ def update_employee_profile(employee_id):
         if data.get("role") and is_hr_or_admin:
             employee.designation = data.get("role")
 
-        if data.get("reporting_manager") and is_hr_or_admin:
+        if data.get("reporting_manager") is not None and is_hr_or_admin:
             employee.reporting_manager = data.get("reporting_manager")
+
+        if "reporting_manager_id" in data and is_hr_or_admin:
+            employee.reporting_manager_id = (data.get("reporting_manager_id") or "").strip() or None
 
         if data.get("status") and is_hr_or_admin:
             employee.status = data.get("status")
@@ -1262,16 +1273,20 @@ def today_birthdays():
         already_wished_ids = []
         if sender_id:
             from models.birthday_wish import BirthdayWish
-            today_start = datetime.combine(today, datetime.min.time())
-            wishes = BirthdayWish.query.filter(
-                BirthdayWish.sender_id == sender_id,
-                BirthdayWish.created_at >= today_start
-            ).all()
-            already_wished_ids = [w.receiver_id for w in wishes]
+            sender_emp = Employee.query.filter(Employee.employee_id == str(sender_id)).first()
+            actual_sender_pk = sender_emp.id if sender_emp else None
+            if actual_sender_pk:
+                today_start = datetime.combine(today, datetime.min.time())
+                wishes = BirthdayWish.query.filter(
+                    BirthdayWish.sender_id == actual_sender_pk,
+                    BirthdayWish.created_at >= today_start
+                ).all()
+                already_wished_ids = [w.receiver_id for w in wishes]
 
         return jsonify([
             {
                 "id": e.id,
+                "employee_id": e.employee_id,
                 "first_name": e.first_name,
                 "last_name": e.last_name,
                 "user_id": e.user_id,
@@ -1302,6 +1317,7 @@ def today_anniversaries():
         return jsonify([
             {
                 "id": e.id,
+                "employee_id": e.employee_id,
                 "first_name": e.first_name,
                 "last_name": e.last_name,
                 "user_id": e.user_id,
@@ -1460,6 +1476,7 @@ def get_my_team(user_id):
             "designation": employee.designation or "Employee",
             "salary": employee.salary,
             "reporting_manager": employee.reporting_manager,
+    "reporting_manager_id": getattr(employee, "reporting_manager_id", None),
             "status": employee.status,
             "sick_leave": employee.sick_leave,
             "casual_leave": employee.casual_leave,
@@ -1487,21 +1504,42 @@ def is_manager_match(e_mgr, manager_name):
     return False
 
 
-def get_all_reporting_employees_recursive(manager_name, all_employees, visited=None):
+def get_all_reporting_employees_recursive(manager_name, all_employees, visited=None, manager_emp_id=None):
     if visited is None:
         visited = set()
+    if manager_emp_id is None and manager_name:
+        mgr_clean = " ".join(str(manager_name).strip().lower().split())
+        matches = [
+            e for e in all_employees
+            if " ".join(f"{e.first_name or ''} {e.last_name or ''}".strip().lower().split()) == mgr_clean
+            and e.employee_id
+        ]
+        if len(matches) == 1:
+            manager_emp_id = str(matches[0].employee_id).strip()
+
     reports = []
     for emp in all_employees:
         if emp.id in visited:
             continue
-        if is_manager_match(emp.reporting_manager, manager_name):
+        emp_mgr_id = (getattr(emp, "reporting_manager_id", None) or "").strip()
+        if emp_mgr_id and manager_emp_id:
+            matched = emp_mgr_id.lower() == str(manager_emp_id).strip().lower()
+        else:
+            matched = is_manager_match(emp.reporting_manager, manager_name)
+
+        if matched:
             visited.add(emp.id)
             reports.append(emp)
-            
+
     recursive_reports = list(reports)
     for r in reports:
         r_name = f"{r.first_name} {r.last_name}"
-        sub = get_all_reporting_employees_recursive(r_name, all_employees, visited)
+        sub = get_all_reporting_employees_recursive(
+            r_name,
+            all_employees,
+            visited,
+            manager_emp_id=str(r.employee_id).strip() if r.employee_id else None,
+        )
         recursive_reports.extend(sub)
     return recursive_reports
 
@@ -2177,13 +2215,31 @@ def get_reporting_employees(user_id):
 
             # Check if there is an approved or pending one day wages request for this date (pick latest)
             from models.shift_request import ShiftRequest
-            wages_req = ShiftRequest.query.filter(
+            import re
+            wages_candidates = ShiftRequest.query.filter(
                 ShiftRequest.employee_id == employee.employee_id,
                 ShiftRequest.request_type == "One Day Wages",
                 ShiftRequest.from_date <= date_to_check,
                 ShiftRequest.to_date >= date_to_check
-            ).order_by(ShiftRequest.id.desc()).first()
+            ).order_by(ShiftRequest.id.desc()).all()
+
+            wages_req = None
+            is_ot_wage = False
+            for w in wages_candidates:
+                is_ot = "Overtime Compensation" in (w.reason or "") or "Day(s) ODW" in (w.requested_shift or "")
+                if is_ot:
+                    ot_dates = set(re.findall(r'\b\d{4}-\d{2}-\d{2}\b', w.reason or ''))
+                    if str(date_to_check) in ot_dates:
+                        wages_req = w
+                        is_ot_wage = True
+                        break
+                else:
+                    wages_req = w
+                    is_ot_wage = False
+                    break
+
             wages_status = wages_req.status if wages_req else None
+            wages_type = "overtime" if is_ot_wage else ("standard" if wages_req else None)
             is_one_day_wages_final = (wages_req is not None and wages_req.status == "Approved")
 
             # Effective Work Mode check (PM mode support)
@@ -2448,6 +2504,9 @@ def get_reporting_employees(user_id):
                 "wages_status":
                     wages_status,
 
+                "wages_type":
+                    wages_type,
+
                 "leave_details": [
                     {
                         "leave_type": l.leave_type,
@@ -2477,10 +2536,17 @@ def get_reporting_employees(user_id):
                     ShiftRequest.employee_id == employee.employee_id,
                     ShiftRequest.request_type == "One Day Wages",
                     ShiftRequest.from_date <= w_date,
-                    ShiftRequest.to_date >= w_date
+                    ShiftRequest.to_date >= w_date,
+                    ~ShiftRequest.requested_shift.ilike("%ODW%"),
+                    ~ShiftRequest.requested_shift.ilike("%WAGES%"),
                 ).first()
 
-                if (w_attendance and (w_attendance.check_in is not None or w_attendance.card_check_in is not None)) or wages_req:
+                # Only include non-working day (Sat/Sun/Holiday) if the employee actually checked in (web or card)
+                # or has a specific non-overtime One Day Wages request for that day
+                has_worked_non_working = bool(
+                    w_attendance and (w_attendance.check_in is not None or w_attendance.card_check_in is not None)
+                )
+                if has_worked_non_working or (wages_req and w_attendance):
                     weekend_data = serialize_attendance(employee, w_date, is_one_day_wages=True)
                     if weekend_data:
                         result.append(weekend_data)
@@ -2797,7 +2863,7 @@ def get_team_attendance_by_id(team_id):
                 "role": emp.designation,
                 "designation": emp.designation,
                 "reporting_manager": emp.reporting_manager,
-                "profile_image": f"/api/employees/image/{emp.id}" if emp.profile_image else None,
+                "profile_image": get_profile_image_url(emp),
                 "status": status,
                 "check_in": attendance.check_in.strftime("%I:%M %p") if attendance and attendance.check_in else "-",
                 "check_out": attendance.check_out.strftime("%I:%M %p") if attendance and attendance.check_out else "-",
@@ -3103,7 +3169,7 @@ def get_employee_details(employee_id):
 @employees_bp.route("/<int:employee_id>/status", methods=["POST"])
 def update_employee_status(employee_id):
     try:
-        employee = Employee.query.get(employee_id)
+        employee = Employee.query.filter_by(employee_id=str(employee_id)).first()
         if not employee:
             return jsonify({
                 "success": False,

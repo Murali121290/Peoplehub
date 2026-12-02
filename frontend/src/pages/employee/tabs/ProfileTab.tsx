@@ -210,7 +210,7 @@ export const ProfileTab: React.FC<ProfileTabProps> = ({ employeeId, initialEditi
 
     setNewCourseData({ university: "", degree: "", college: "", percentage: "" });
     setNewCourseType("");
-    
+
     const hasUG = updatedCourses.some(c => c.type === "UG");
     const hasPG = updatedCourses.some(c => c.type === "PG");
     if (!hasUG) {
@@ -231,7 +231,7 @@ export const ProfileTab: React.FC<ProfileTabProps> = ({ employeeId, initialEditi
     const updatedCourses = courses.filter((_, idx) => idx !== index);
     setCourses(updatedCourses);
     syncCoursesToFormData(updatedCourses);
-    
+
     if (removedCourse.type === "UG" || removedCourse.type === "PG") {
       setNewCourseType(removedCourse.type);
     } else {
@@ -332,8 +332,8 @@ export const ProfileTab: React.FC<ProfileTabProps> = ({ employeeId, initialEditi
   // Payslip state
   const today = new Date();
   const MONTHS = [
-    "January","February","March","April","May","June",
-    "July","August","September","October","November","December"
+    "January", "February", "March", "April", "May", "June",
+    "July", "August", "September", "October", "November", "December"
   ];
   const monthOptions = Array.from({ length: 12 }, (_, i) => {
     const d = new Date(today.getFullYear(), today.getMonth() - i, 1);
@@ -463,7 +463,7 @@ export const ProfileTab: React.FC<ProfileTabProps> = ({ employeeId, initialEditi
         setEmergencyDigits(eDigits);
 
         if (data.profile_image) {
-          setProfilePreview(getProfileImageUrl(data.profile_image, data.id));
+          setProfilePreview(getProfileImageUrl(data.profile_image, data.employee_id));
         } else {
           setProfilePreview("");
         }
@@ -560,27 +560,27 @@ export const ProfileTab: React.FC<ProfileTabProps> = ({ employeeId, initialEditi
       toast.error("Employee profile not loaded");
       return;
     }
-    
+
     const loadingToastId = toast.loading(`Downloading ${label}...`);
     try {
       const token = localStorage.getItem("token");
-      const res = await axios.get(`${BASE_URL}/employees/${profile.id}/document/${name}`, {
+      const res = await axios.get(`${BASE_URL}/employees/${profile.employee_id}/document/${name}`, {
         responseType: "blob",
         headers: { Authorization: `Bearer ${token}` }
       });
-      
+
       const contentType = (res.headers["content-type"] as string) || "application/octet-stream";
       const blob = new Blob([res.data], { type: contentType });
       const url = window.URL.createObjectURL(blob);
       const link = document.createElement("a");
       link.href = url;
-      
+
       let filename = `${label.replace(/[\s/]/g, "_")}.pdf`;
       const disposition = res.headers["content-disposition"] as string | undefined;
       if (disposition && disposition.indexOf("filename=") !== -1) {
         filename = disposition.split("filename=")[1].replace(/"/g, "");
       }
-      
+
       link.setAttribute("download", filename);
       document.body.appendChild(link);
       link.click();
@@ -627,7 +627,7 @@ export const ProfileTab: React.FC<ProfileTabProps> = ({ employeeId, initialEditi
 
     setIsUploadingPhoto(true);
     const loadingToastId = toast.loading("Processing and updating profile photo...");
-    
+
     try {
       const croppedFile = await getCroppedImg(imageToCrop, croppedAreaPixels);
       if (!croppedFile) throw new Error("Could not crop image");
@@ -653,14 +653,14 @@ export const ProfileTab: React.FC<ProfileTabProps> = ({ employeeId, initialEditi
       });
 
       toast.success("Profile photo updated successfully!", { id: loadingToastId });
-      
+
       const isSelf = String(activeEmpId) === String(localStorage.getItem("employee_id"));
       if (isSelf) {
         const updatedUserFields: any = {};
         updatedUserFields.image_version = Date.now();
         updateUser(updatedUserFields);
       }
-      
+
       setCropModalOpen(false);
       setImageToCrop(null);
     } catch (err: any) {
@@ -822,7 +822,7 @@ export const ProfileTab: React.FC<ProfileTabProps> = ({ employeeId, initialEditi
         pan_file: null,
         degree_certificate: null,
       });
-      
+
       const updatedUserFields: any = {};
       updatedUserFields.image_version = Date.now();
       updatedUserFields.profile_completed = true;
@@ -868,13 +868,13 @@ export const ProfileTab: React.FC<ProfileTabProps> = ({ employeeId, initialEditi
       });
 
       toast.success(res.data.message || "Password updated successfully. Logging out...");
-      
+
       setPasswordData({
         current_password: "",
         new_password: "",
         confirm_password: "",
       });
-      
+
       setTimeout(() => {
         logout();
       }, 1500);
@@ -891,7 +891,7 @@ export const ProfileTab: React.FC<ProfileTabProps> = ({ employeeId, initialEditi
     try {
       const joinDate = new Date(joiningDateStr);
       const today = new Date();
-      
+
       let years = today.getFullYear() - joinDate.getFullYear();
       let months = today.getMonth() - joinDate.getMonth();
       let days = today.getDate() - joinDate.getDate();
@@ -1087,7 +1087,7 @@ export const ProfileTab: React.FC<ProfileTabProps> = ({ employeeId, initialEditi
           {renderEditField("Personal Email", "email", "email", "example@personal.com")}
           {renderEditField("Marital Status", "marital_status", "select", "", ["Married", "Unmarried"])}
           {renderEditField("Blood Group", "blood_group", "select", "", ["A+", "A-", "B+", "B-", "O+", "O-", "AB+", "AB-"])}
-          
+
           <div className="col-span-full border-t border-neutral-100 my-4 pt-4">
             <h4 className="text-sm font-bold text-neutral-700 mb-3">Emergency Contact Details</h4>
           </div>
@@ -1130,7 +1130,7 @@ export const ProfileTab: React.FC<ProfileTabProps> = ({ employeeId, initialEditi
         {renderField(UserIcon, "Gender", profile.gender)}
         {renderField(UserIcon, "Marital Status", profile.marital_status)}
         {renderField(UserIcon, "Blood Group", profile.blood_group)}
-        
+
         <div className="col-span-full border-t border-neutral-100 my-2 pt-4">
           <h4 className="text-sm font-bold text-neutral-700 mb-2 flex items-center gap-1.5">
             <ShieldCheckIcon className="w-4 h-4 text-primary-500" />
@@ -1155,14 +1155,14 @@ export const ProfileTab: React.FC<ProfileTabProps> = ({ employeeId, initialEditi
           {renderEditField("State", "state", "text", "State")}
           {renderEditField("Country", "country", "text", "Country")}
           {renderEditField("Pincode", "pincode", "text", "Pincode")}
-          
+
           <div className="col-span-full border-t border-neutral-100 my-4 pt-4">
             <h4 className="text-sm font-bold text-neutral-700 mb-3">Bank Details</h4>
           </div>
           {renderEditField("Bank Name", "bank_name", "text", "e.g. State Bank of India")}
           {renderEditField("Account Number", "account_number", "text", "Account number")}
           {renderEditField("IFSC Code", "ifsc_code", "text", "e.g. SBIN0001234")}
-          
+
           <div className="col-span-full border-t border-neutral-100 my-4 pt-4">
             <h4 className="text-sm font-bold text-neutral-700 mb-3">Identity Details</h4>
           </div>
@@ -1181,7 +1181,7 @@ export const ProfileTab: React.FC<ProfileTabProps> = ({ employeeId, initialEditi
         {renderField(MapPinIcon, "State", profile.state)}
         {renderField(MapPinIcon, "Country", profile.country)}
         {renderField(MapPinIcon, "Pincode", profile.pincode)}
-        
+
         <div className="col-span-full border-t border-neutral-100 my-2 pt-4">
           <h4 className="text-sm font-bold text-neutral-700 mb-2 flex items-center gap-1.5">
             <BuildingOfficeIcon className="w-4 h-4 text-primary-500" />
@@ -1191,7 +1191,7 @@ export const ProfileTab: React.FC<ProfileTabProps> = ({ employeeId, initialEditi
         {renderField(BuildingOfficeIcon, "Bank Name", profile.bank_name)}
         {renderField(BuildingOfficeIcon, "Account Number", profile.account_number)}
         {renderField(BuildingOfficeIcon, "IFSC Code", profile.ifsc_code)}
-        
+
         <div className="col-span-full border-t border-neutral-100 my-2 pt-4">
           <h4 className="text-sm font-bold text-neutral-700 mb-2 flex items-center gap-1.5">
             <IdentificationIcon className="w-4 h-4 text-primary-500" />
@@ -1282,7 +1282,7 @@ export const ProfileTab: React.FC<ProfileTabProps> = ({ employeeId, initialEditi
               </div>
             )}
           </div>
-          
+
           <div className="col-span-full border-t border-neutral-100 my-4 pt-4">
             <h4 className="text-sm font-bold text-neutral-700 mb-3">Provident Fund (PF) & ESI Details</h4>
           </div>
@@ -1301,7 +1301,7 @@ export const ProfileTab: React.FC<ProfileTabProps> = ({ employeeId, initialEditi
         {renderField(MapPinIcon, "Work Location", profile.work_location)}
         {renderField(BriefcaseIcon, "Work Mode", profile.work_mode || "Office")}
         {renderField(ClockIcon, "Shift Timing", profile.shift_timing)}
-        
+
         <div className="col-span-full border-t border-neutral-100 my-2 pt-4">
           <h4 className="text-sm font-bold text-neutral-700 mb-2 flex items-center gap-1.5">
             <ShieldCheckIcon className="w-4 h-4 text-primary-500" />
@@ -1483,7 +1483,7 @@ export const ProfileTab: React.FC<ProfileTabProps> = ({ employeeId, initialEditi
               {renderEditField("Previous Company", "previous_company", "text", "e.g. Infosys", [], isFresher)}
               {renderEditField("Current CTC (₹)", "current_ctc", "number", "Current salary")}
               {renderEditField("Notice Period", "notice_period", "select", "", ["Immediate", "15 Days", "30 Days", "60 Days", "90 Days"])}
-              
+
               <div className="col-span-full space-y-1.5">
                 <label className="block text-xs font-bold text-neutral-400 uppercase tracking-wider">Skills</label>
                 <div className="flex gap-2">
@@ -1621,7 +1621,7 @@ export const ProfileTab: React.FC<ProfileTabProps> = ({ employeeId, initialEditi
             </p>
           </div>
         </div>
-        
+
         {isEditing ? (
           <div className="flex items-center gap-2">
             {isUploaded && (
@@ -1653,9 +1653,8 @@ export const ProfileTab: React.FC<ProfileTabProps> = ({ employeeId, initialEditi
                 Download
               </button>
             )}
-            <span className={`inline-flex items-center gap-1.5 px-3 py-1 rounded-full text-xs font-bold ${
-              isUploaded ? 'bg-emerald-100 text-emerald-800' : 'bg-rose-100 text-rose-800'
-            }`}>
+            <span className={`inline-flex items-center gap-1.5 px-3 py-1 rounded-full text-xs font-bold ${isUploaded ? 'bg-emerald-100 text-emerald-800' : 'bg-rose-100 text-rose-800'
+              }`}>
               <span className={`w-1.5 h-1.5 rounded-full ${isUploaded ? 'bg-emerald-500' : 'bg-rose-500'}`}></span>
               {isUploaded ? 'Uploaded' : 'Missing'}
             </span>
@@ -1688,7 +1687,7 @@ export const ProfileTab: React.FC<ProfileTabProps> = ({ employeeId, initialEditi
 
   return (
     <div className="space-y-6 max-w-7xl mx-auto p-1 animate-in fade-in duration-300">
-      
+
       <div className="relative overflow-hidden bg-white rounded-3xl border border-neutral-200 p-6 shadow-sm flex flex-col md:flex-row items-center justify-between gap-6 hover:shadow-md transition-shadow duration-300">
         <div className="absolute top-0 right-0 w-64 h-64 bg-primary-50/20 rounded-full blur-3xl -z-10 pointer-events-none" />
         <div className="flex flex-col sm:flex-row items-center gap-5 text-center sm:text-left">
@@ -1714,7 +1713,7 @@ export const ProfileTab: React.FC<ProfileTabProps> = ({ employeeId, initialEditi
               <span className="hidden sm:inline text-neutral-300 text-xs">•</span>
               <p className="text-xs text-neutral-400">{profile.company_email || user.company_email || user.email}</p>
             </div>
-            
+
             <div className="mt-4 flex flex-wrap gap-x-5 gap-y-2 text-xs text-neutral-500 justify-center sm:justify-start border-t border-neutral-100 pt-3">
               <div className="flex items-center gap-1">
                 <span className="font-semibold text-neutral-400">Employee ID:</span>
@@ -1755,13 +1754,12 @@ export const ProfileTab: React.FC<ProfileTabProps> = ({ employeeId, initialEditi
                   <span className="hidden sm:inline text-neutral-200">|</span>
                   <div className="flex items-center gap-1">
                     <span className="font-semibold text-neutral-400">Work Mode:</span>
-                    <span className={`inline-flex items-center gap-1.5 px-2.5 py-0.5 rounded-full text-[11px] font-bold border shadow-3xs ${
-                      (profile.work_mode || user.work_mode) === "WFH" ? "bg-blue-100 text-blue-700 border-blue-200"
+                    <span className={`inline-flex items-center gap-1.5 px-2.5 py-0.5 rounded-full text-[11px] font-bold border shadow-3xs ${(profile.work_mode || user.work_mode) === "WFH" ? "bg-blue-100 text-blue-700 border-blue-200"
                       : (profile.work_mode || user.work_mode) === "Hybrid" ? "bg-emerald-100 text-emerald-800 border-emerald-200"
-                      : (profile.work_mode || user.work_mode) === "PM" ? "bg-violet-100 text-violet-800 border-violet-300 font-bold"
-                      : (profile.work_mode || user.work_mode) === "Flexible" ? "bg-purple-100 text-purple-700 border-purple-200"
-                      : "bg-neutral-100 text-neutral-600 border-neutral-200"
-                    }`}>
+                        : (profile.work_mode || user.work_mode) === "PM" ? "bg-violet-100 text-violet-800 border-violet-300 font-bold"
+                          : (profile.work_mode || user.work_mode) === "Flexible" ? "bg-purple-100 text-purple-700 border-purple-200"
+                            : "bg-neutral-100 text-neutral-600 border-neutral-200"
+                      }`}>
                       <span className="w-1.5 h-1.5 rounded-full bg-current opacity-75 animate-pulse" />
                       {profile.work_mode || user.work_mode}
                     </span>
@@ -1807,9 +1805,9 @@ export const ProfileTab: React.FC<ProfileTabProps> = ({ employeeId, initialEditi
       </div>
 
       <div className="mt-6">
-        
+
         <Card className="shadow-sm rounded-3xl border border-neutral-200 p-6 bg-white hover:shadow-md transition-shadow duration-300">
-          
+
           <div className="mb-8 border-b border-neutral-100 pb-5 overflow-x-auto scrollbar-none">
             <div className="flex items-center flex-nowrap gap-3 md:gap-4 min-w-max">
               {[
@@ -1837,24 +1835,22 @@ export const ProfileTab: React.FC<ProfileTabProps> = ({ employeeId, initialEditi
                       className="flex items-center gap-2 group focus:outline-none shrink-0"
                     >
                       <span
-                        className={`w-7 h-7 rounded-full flex items-center justify-center text-xs font-bold transition-all ${
-                          isActive
-                            ? "bg-primary-600 text-white shadow-md shadow-primary-500/20 ring-4 ring-primary-50"
-                            : isCompleted
+                        className={`w-7 h-7 rounded-full flex items-center justify-center text-xs font-bold transition-all ${isActive
+                          ? "bg-primary-600 text-white shadow-md shadow-primary-500/20 ring-4 ring-primary-50"
+                          : isCompleted
                             ? "bg-primary-600 text-white shadow-md shadow-primary-500/10"
                             : "bg-neutral-100 text-neutral-400 group-hover:bg-neutral-200 group-hover:text-neutral-600"
-                        }`}
+                          }`}
                       >
                         {isCompleted ? "✓" : subTab.stepNum}
                       </span>
                       <span
-                        className={`text-xs font-bold transition-all ${
-                          isActive
-                            ? "text-primary-600"
-                            : isCompleted
+                        className={`text-xs font-bold transition-all ${isActive
+                          ? "text-primary-600"
+                          : isCompleted
                             ? "text-primary-700"
                             : "text-neutral-400 group-hover:text-neutral-600"
-                        }`}
+                          }`}
                       >
                         {subTab.label}
                       </span>
@@ -1872,7 +1868,7 @@ export const ProfileTab: React.FC<ProfileTabProps> = ({ employeeId, initialEditi
             {activeSubTab === "education_career" && renderEducationCareerTab()}
             {activeSubTab === "documents" && renderDocumentsTab()}
           </div>
-          
+
           {isEditing && (
             <div className="border-t border-neutral-100 mt-8 pt-6 flex items-center justify-between gap-3">
               <button
@@ -1882,7 +1878,7 @@ export const ProfileTab: React.FC<ProfileTabProps> = ({ employeeId, initialEditi
               >
                 Cancel
               </button>
-              
+
               <div className="flex items-center gap-3">
                 {activeSubTab !== "personal" && (
                   <button
@@ -1896,7 +1892,7 @@ export const ProfileTab: React.FC<ProfileTabProps> = ({ employeeId, initialEditi
                     Back
                   </button>
                 )}
-                
+
                 {activeSubTab !== "documents" ? (
                   <button
                     type="button"
@@ -1957,7 +1953,7 @@ export const ProfileTab: React.FC<ProfileTabProps> = ({ employeeId, initialEditi
                 <XMarkIcon className="w-5 h-5" />
               </button>
             </div>
-            
+
             <div className="relative w-full h-80 bg-neutral-900">
               <Cropper
                 image={imageToCrop}
@@ -1971,7 +1967,7 @@ export const ProfileTab: React.FC<ProfileTabProps> = ({ employeeId, initialEditi
                 onZoomChange={setZoom}
               />
             </div>
-            
+
             <div className="p-4 md:p-6 bg-white space-y-4">
               <div className="flex items-center gap-4">
                 <span className="text-xs font-bold text-neutral-500 uppercase tracking-wider shrink-0">Zoom</span>
@@ -1986,7 +1982,7 @@ export const ProfileTab: React.FC<ProfileTabProps> = ({ employeeId, initialEditi
                   className="w-full h-2 bg-neutral-200 rounded-lg appearance-none cursor-pointer accent-primary-600"
                 />
               </div>
-              
+
               <div className="flex justify-end gap-3 pt-2">
                 <button
                   type="button"

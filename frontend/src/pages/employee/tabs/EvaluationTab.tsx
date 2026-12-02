@@ -964,6 +964,7 @@ export const EvaluationTab: React.FC = () => {
   const [responses, setResponses] = useState<EvaluationResponse[]>(initialCachedResponses);
   const [dbApprovedLeaves, setDbApprovedLeaves] = useState<any[]>([]);
   const [dbHolidays, setDbHolidays] = useState<any[]>([]);
+  const [dbAttendanceByUserId, setDbAttendanceByUserId] = useState<Record<string, any[]>>({});
 
   const currentYear = new Date().getFullYear();
   const currentMonth = new Date().getMonth() + 1;
@@ -1600,15 +1601,30 @@ export const EvaluationTab: React.FC = () => {
   const loadAllData = async (showLoading = false) => {
     if (showLoading) setIsRefreshing(true);
     try {
-      // Secondary leave & holiday data loads concurrently in the background without blocking E2R UI
+      // Secondary leave, holiday & attendance data loads concurrently in the background without blocking E2R UI
+      const loggedInUid = String(user?.id || userId || '').trim();
+      const loggedInEmpCode = String(userId || user?.employee_id || '').trim();
       Promise.all([
         apiService.get('/leaves/').catch(() => ({ data: [] })),
-        apiService.get('/employee/holidays', { params: { month: currentMonth, year: currentYear } }).catch(() => ({ data: {} }))
-      ]).then(([leavesRes, holidaysRes]) => {
+        apiService.get('/employee/holidays', { params: { month: currentMonth, year: currentYear } }).catch(() => ({ data: {} })),
+        loggedInUid
+          ? apiService.get(`/attendance/history/${loggedInUid}`).catch(() => ({ data: [] }))
+          : Promise.resolve({ data: [] })
+      ]).then(([leavesRes, holidaysRes, attRes]) => {
         const allLeaves = Array.isArray(leavesRes?.data) ? leavesRes.data : [];
         const loadedHolidays = Array.isArray(holidaysRes?.data?.current_month_schedule) ? holidaysRes.data.current_month_schedule : [];
+        const loadedAtt = Array.isArray(attRes?.data)
+          ? attRes.data
+          : (Array.isArray(attRes?.data?.attendance) ? attRes.data.attendance : (Array.isArray(attRes?.data?.records) ? attRes.data.records : []));
         setDbApprovedLeaves(allLeaves);
         setDbHolidays(loadedHolidays);
+        if (loggedInUid || loggedInEmpCode) {
+          setDbAttendanceByUserId(prev => ({
+            ...prev,
+            ...(loggedInUid ? { [loggedInUid]: loadedAtt } : {}),
+            ...(loggedInEmpCode ? { [loggedInEmpCode]: loadedAtt } : {}),
+          }));
+        }
       }).catch(() => { });
 
       const [remoteData, emps, tms] = await Promise.all([
@@ -3748,10 +3764,17 @@ export const EvaluationTab: React.FC = () => {
         String(user?.id || '').trim().toLowerCase()
       ].filter(Boolean);
 
-      // Strictly ensure that templates belonging to other managers are never set in this manager's desk
+      // Strictly ensure that templates belonging to other managers are never set in this manager's desk.
+      // If an explicit mgrCode was requested and has its own templates, prefer only that manager's templates.
+      const hasExplicitMgrTemplates = Boolean(
+        mgrCode && rawTemplates.some(t => String(t.manager_id || '').trim().toLowerCase() === cleanCode)
+      );
       const validTemplates: ManagerKpiTemplateRecord[] = rawTemplates.filter(t => {
+        const tMgr = String(t.manager_id || '').trim().toLowerCase();
+        if (hasExplicitMgrTemplates) {
+          return tMgr === cleanCode;
+        }
         if (!t.manager_id || t.manager_id === 'general') return true;
-        const tMgr = String(t.manager_id).trim().toLowerCase();
         return myIdList.includes(tMgr);
       });
 
@@ -3925,6 +3948,18 @@ export const EvaluationTab: React.FC = () => {
     setMgrAssignEmpIds(unassignedMembers.map((e: any) => String(e.employee_id || '')).filter(Boolean));
     setMgrCustomizeMembers(false);
     syncPeriodAndFormName(mgrPeriodType, mgrPeriodQuarter, mgrPeriodYear, mgrPeriodMonth, mgrPeriodFromDate, mgrPeriodToDate, mgrPeriodDueDate, mgrAssignTeamId, undefined, undefined, mgrSubFrequency, newMgrName);
+
+    // Reload Step 2 Team Form templates for the selected Reporting Manager (e.g. Rajkumar AR)
+    if (newMgrName && newMgrName !== 'all') {
+      const targetMgrEmp = dbEmployees.find((e: any) =>
+        `${e.first_name || ''} ${e.last_name || ''}`.trim().toLowerCase() === newMgrName.toLowerCase() ||
+        String(e.name || '').trim().toLowerCase() === newMgrName.toLowerCase()
+      );
+      const targetMgrCode = targetMgrEmp ? String(targetMgrEmp.employee_id || '') : '';
+      loadManagerDeskTemplates(targetMgrCode || undefined, mgrAssignTeamId);
+    } else {
+      loadManagerDeskTemplates(undefined, mgrAssignTeamId);
+    }
   };
 
   const handleSelectTemplate = (targetKey: string) => {
@@ -7204,6 +7239,7 @@ export const EvaluationTab: React.FC = () => {
     let isWkOff = false;
     let isHldy = false;
     let isLve = false;
+    let hasWorkedOnDay = false;
     if (curRec?.date) {
       try {
         const dt = new Date(curRec.date + 'T00:00:00');
@@ -7211,6 +7247,32 @@ export const EvaluationTab: React.FC = () => {
         isHldy = isDateHoliday(curRec.date, dbHolidays);
         const targetEmp = empCodeOverride || String(currentDbUser?.employee_id || rawUserCode || user?.employee_id || '').trim();
         isLve = isDateApprovedLeaveForEmp(curRec.date, targetEmp, dbApprovedLeaves);
+
+        // Check if the employee actually checked in and checked out on this date (e.g. worked on holiday/weekoff/leave)
+        const targetEmpClean = targetEmp.toLowerCase().replace(/^emp-?/i, '');
+        const matchedEmp = (dbEmployees || []).find((e: any) =>
+          String(e.employee_id || '').trim().toLowerCase().replace(/^emp-?/i, '') === targetEmpClean
+        );
+        const targetUid = String(matchedEmp?.user_id || user?.id || userId || '').trim();
+        const attList =
+          dbAttendanceByUserId[targetUid] ||
+          dbAttendanceByUserId[targetEmp] ||
+          dbAttendanceByUserId[String(userId || '').trim()] ||
+          [];
+        const attRec = attList.find((a: any) => String(a.date || a.attendance_date || '').split('T')[0] === curRec.date);
+        if (attRec) {
+          const webIn = attRec.check_in || attRec.checkIn;
+          const webOut = attRec.check_out || attRec.checkOut;
+          const hasWebInOut =
+            Boolean(webIn && webIn !== '-' && webIn !== '—') &&
+            Boolean(webOut && webOut !== '-' && webOut !== '—' && webOut !== 'Not Checked Out');
+          const cardIn = attRec.card_check_in || attRec.cardCheckIn;
+          const cardOut = attRec.card_check_out || attRec.cardCheckOut;
+          const hasCardInOut =
+            Boolean(cardIn && cardIn !== '-' && cardIn !== '—') &&
+            Boolean(cardOut && cardOut !== '-' && cardOut !== '—');
+          hasWorkedOnDay = hasWebInOut || hasCardInOut;
+        }
       } catch (_) { }
     }
 
@@ -7266,7 +7328,7 @@ export const EvaluationTab: React.FC = () => {
       };
     }
 
-    if (isWkOff || isHldy || isLve) {
+    if ((isWkOff || isHldy || isLve) && !hasWorkedOnDay) {
       const nonWorkReason = isWkOff ? 'Weekly Off' : (isHldy ? 'Company Holiday' : 'Approved Leave');
       return {
         isLocked: true,
@@ -9075,9 +9137,15 @@ export const EvaluationTab: React.FC = () => {
     });
   }, [managerTeamResponses, dbEmployees]);
 
-  // Direct and Downline response partition counts
+  // Direct and Downline response partition counts (unique employees)
   const directResponsesCount = useMemo(() => {
-    return allDeduplicatedManagerResponses.filter(isResponseUnderMyDirectReview).length;
+    const uniq = new Set<string>();
+    allDeduplicatedManagerResponses.filter(isResponseUnderMyDirectReview).forEach(r => {
+      const { employeeCode, employeeName } = getEmployeeDisplayInfo(r);
+      const empKey = String(employeeCode || employeeName || r.id).trim().toLowerCase();
+      if (empKey) uniq.add(empKey);
+    });
+    return uniq.size;
   }, [allDeduplicatedManagerResponses, dbEmployees, userId, userCode, myCanonicalCode, currentDbUser]);
 
   const downlineResponsesCount = useMemo(() => {
@@ -9771,46 +9839,59 @@ export const EvaluationTab: React.FC = () => {
 
 
 
-  // Dynamic notification counts of evaluations and pending reviews per frequency tab
+  // Dynamic notification counts of unique employees and pending reviews per frequency tab
   const frequencyCounts = useMemo(() => {
-    let all = activeScopedResponsesForCards.length;
-    let allPending = 0;
-    let daily = 0;
-    let dailyPending = 0;
-    let weekly = 0;
-    let weeklyPending = 0;
-    let monthly = 0;
-    let monthlyPending = 0;
-    let quarterly = 0;
-    let quarterlyPending = 0;
-    let yearly = 0;
-    let yearlyPending = 0;
+    const allEmpMap = new Map<string, boolean>();
+    const dailyEmpMap = new Map<string, boolean>();
+    const weeklyEmpMap = new Map<string, boolean>();
+    const monthlyEmpMap = new Map<string, boolean>();
+    const quarterlyEmpMap = new Map<string, boolean>();
+    const yearlyEmpMap = new Map<string, boolean>();
+
+    const recordEmp = (bucket: Map<string, boolean>, empKey: string, isPending: boolean) => {
+      if (!empKey) return;
+      // Mark pending if ANY evaluation for this employee in this bucket is pending
+      bucket.set(empKey, Boolean(bucket.get(empKey)) || isPending);
+    };
 
     activeScopedResponsesForCards.forEach(r => {
+      const { employeeCode, employeeName } = getEmployeeDisplayInfo(r);
+      const empKey = String(employeeCode || employeeName || r.id).trim().toLowerCase();
       const isCompleted = r.managerScore != null || (r.status as string) === 'approved' || (r.status as string) === 'sm_final_approval';
       const isPending = !isCompleted;
-      if (isPending) allPending++;
+
+      recordEmp(allEmpMap, empKey, isPending);
 
       if (isDailyResponse(r)) {
-        daily++;
-        if (isPending) dailyPending++;
+        recordEmp(dailyEmpMap, empKey, isPending);
       } else if (isWeeklyResponse(r)) {
-        weekly++;
-        if (isPending) weeklyPending++;
+        recordEmp(weeklyEmpMap, empKey, isPending);
       } else if (isMonthlyResponse(r)) {
-        monthly++;
-        if (isPending) monthlyPending++;
+        recordEmp(monthlyEmpMap, empKey, isPending);
       } else if (isQuarterlyResponse(r)) {
-        quarterly++;
-        if (isPending) quarterlyPending++;
+        recordEmp(quarterlyEmpMap, empKey, isPending);
       } else if (isYearlyResponse(r)) {
-        yearly++;
-        if (isPending) yearlyPending++;
+        recordEmp(yearlyEmpMap, empKey, isPending);
       } else {
-        quarterly++;
-        if (isPending) quarterlyPending++;
+        recordEmp(quarterlyEmpMap, empKey, isPending);
       }
     });
+
+    const countPending = (bucket: Map<string, boolean>) =>
+      Array.from(bucket.values()).filter(Boolean).length;
+
+    const all = allEmpMap.size;
+    const allPending = countPending(allEmpMap);
+    const daily = dailyEmpMap.size;
+    const dailyPending = countPending(dailyEmpMap);
+    const weekly = weeklyEmpMap.size;
+    const weeklyPending = countPending(weeklyEmpMap);
+    const monthly = monthlyEmpMap.size;
+    const monthlyPending = countPending(monthlyEmpMap);
+    const quarterly = quarterlyEmpMap.size;
+    const quarterlyPending = countPending(quarterlyEmpMap);
+    const yearly = yearlyEmpMap.size;
+    const yearlyPending = countPending(yearlyEmpMap);
 
     return {
       all,
@@ -9832,7 +9913,7 @@ export const EvaluationTab: React.FC = () => {
       yearlyPending,
       yearlyCompleted: yearly - yearlyPending,
     };
-  }, [activeScopedResponsesForCards, cycles]);
+  }, [activeScopedResponsesForCards, cycles, dbEmployees]);
 
   const getEvaluationDateRange = (r: EvaluationResponse): { startDate: Date | null; endDate: Date | null } => {
     let start: Date | null = null;
@@ -13061,51 +13142,147 @@ export const EvaluationTab: React.FC = () => {
     const cleanTeamName = myTeamName.trim();
     const myColor = getTeamHeaderColor(cleanTeamName);
 
-    // Gather responses belonging to this team
+    const now = new Date();
+    const targetDate = now.getDate() <= 10
+      ? new Date(now.getFullYear(), now.getMonth() - 1, 1)
+      : now;
+    const curMonth = targetDate.getMonth();
+    const curYear = targetDate.getFullYear();
+    const calMonth = curMonth + 1;
+    const monthStart = new Date(curYear, curMonth, 1, 0, 0, 0, 0);
+    const monthEnd = new Date(curYear, curMonth + 1, 0, 23, 59, 59, 999);
+    const monthPrefix = `${curYear}-${String(calMonth).padStart(2, '0')}-`;
+    const fullMonthName = ['january', 'february', 'march', 'april', 'may', 'june', 'july', 'august', 'september', 'october', 'november', 'december'][curMonth];
+    const shortMonthName = ['jan', 'feb', 'mar', 'apr', 'may', 'jun', 'jul', 'aug', 'sep', 'oct', 'nov', 'dec'][curMonth];
+
+    const extractCurrentMonthScore = (r: any): number | null => {
+      if (!r) return null;
+
+      // 1. Check monthly_records for current month
+      if (Array.isArray(r.monthly_records) && r.monthly_records.length > 0) {
+        const expectedFyIdx = calMonth >= 4 ? calMonth - 3 : calMonth + 9;
+        const mRec = r.monthly_records.find((m: any) =>
+          (m.calendarMonth === calMonth && (!m.calendarYear || m.calendarYear === curYear)) ||
+          (m.monthIndex === expectedFyIdx && String(r.periodName || '').includes(String(curYear)))
+        );
+        if (mRec && (mRec.status === 'manager_approved' || mRec.status === 'approved' || (mRec.managerScore != null && Number(mRec.managerScore) > 0))) {
+          const val = mRec.managerScore != null ? Number(mRec.managerScore) : Number(mRec.employeeScore || mRec.earnedScore || 0);
+          if (val > 0) return Number(val.toFixed(2));
+        }
+      }
+
+      // 2. Check daily_records falling in current month
+      if (Array.isArray(r.daily_records) && r.daily_records.length > 0) {
+        const dayScores = r.daily_records
+          .filter((d: any) => {
+            if (!d?.date) return false;
+            const dStr = String(d.date).split('T')[0];
+            if (!dStr.startsWith(monthPrefix)) return false;
+            return d.status === 'manager_approved' || d.status === 'approved' || (d.managerScore != null && Number(d.managerScore) > 0);
+          })
+          .map((d: any) => {
+            if (d.managerScore != null && Number(d.managerScore) > 0) return Number(d.managerScore);
+            if (d.earnedScore != null && Number(d.earnedScore) > 0) return Number(d.earnedScore);
+            if (d.employeeScore != null && Number(d.employeeScore) > 0) return Number(d.employeeScore);
+            return 0;
+          })
+          .filter((s: number) => s > 0);
+        if (dayScores.length > 0) {
+          const avg = dayScores.reduce((a: number, b: number) => a + b, 0) / dayScores.length;
+          return Number(avg.toFixed(2));
+        }
+        return null;
+      }
+
+      // 3. Check weekly_records falling in current month
+      if (Array.isArray(r.weekly_records) && r.weekly_records.length > 0) {
+        const weekScores = r.weekly_records
+          .filter((w: any) => {
+            if (!w?.startDate || !w?.endDate) return false;
+            const ws = new Date(w.startDate);
+            const we = new Date(w.endDate);
+            if (isNaN(ws.getTime()) || isNaN(we.getTime())) return false;
+            if (ws > monthEnd || we < monthStart) return false;
+            return w.status === 'manager_approved' || w.status === 'approved' || (w.managerScore != null && Number(w.managerScore) > 0);
+          })
+          .map((w: any) => {
+            if (w.managerScore != null && Number(w.managerScore) > 0) return Number(w.managerScore);
+            if (w.earnedScore != null && Number(w.earnedScore) > 0) return Number(w.earnedScore);
+            if (w.employeeScore != null && Number(w.employeeScore) > 0) return Number(w.employeeScore);
+            return 0;
+          })
+          .filter((s: number) => s > 0);
+        if (weekScores.length > 0) {
+          const avg = weekScores.reduce((a: number, b: number) => a + b, 0) / weekScores.length;
+          return Number(avg.toFixed(2));
+        }
+        return null;
+      }
+
+      // 4. Standalone evaluation: only include if it strictly belongs to current month (skip multi-month quarters / other months)
+      const pLower = String(r.periodName || r.form || '').toLowerCase();
+      const cadence = String(r.frequency || r.cadence || '').toLowerCase();
+      if (cadence === 'quarterly' || cadence === 'yearly') return null;
+
+      const matchesMonthText = (pLower.includes(fullMonthName) || new RegExp(`\\b${shortMonthName}\\b`, 'i').test(pLower)) && pLower.includes(String(curYear));
+      let matchesDateRange = false;
+      const range = getEvaluationDateRange(r);
+      if (range.startDate) {
+        const rStart = range.startDate;
+        const rEnd = range.endDate || range.startDate;
+        const spanDays = Math.abs((rEnd.getTime() - rStart.getTime()) / (1000 * 60 * 60 * 24));
+        if (spanDays <= 35 && rStart <= monthEnd && rEnd >= monthStart) {
+          matchesDateRange = true;
+        }
+      }
+      if (!matchesMonthText && !matchesDateRange) return null;
+
+      const isApproved = r.status === 'approved' ||
+        r.status === 'sm_final_approval' ||
+        r.status === 'Cycle Completed & Approved' ||
+        r.status === 'completed' ||
+        r.managerScore != null;
+      const val = r.managerScore != null ? Number(r.managerScore) : (r.employeeOverallScore != null ? Number(r.employeeOverallScore) : 0);
+      return isApproved && val > 0 ? Number(val.toFixed(2)) : null;
+    };
+
+    // Gather responses belonging to this team for THIS month only
     const teamResponses = responses.filter(r => {
       const info = getEmployeeDisplayInfo(r);
       const rTeam = (info.empInDb?.team || info.teamName || (r as any).team || '').trim();
-      if (rTeam.toLowerCase() !== cleanTeamName.toLowerCase()) return false;
-
-      if (activeEmpResponse?.periodName && r.periodName && activeEmpResponse.periodName === r.periodName) return true;
-      if (activeCycle && r.cycleId && r.cycleId === activeCycle.id) return true;
-      return true;
+      return rTeam.toLowerCase() === cleanTeamName.toLowerCase();
     });
 
-    const empMap = new Map<string, { name: string; code: string; score: number; isMe: boolean }>();
+    const empMap = new Map<string, { name: string; code: string; scores: number[]; isMe: boolean }>();
     teamResponses.forEach(r => {
+      const monthScore = extractCurrentMonthScore(r);
+      if (monthScore == null || monthScore <= 0) return;
+
       const info = getEmployeeDisplayInfo(r);
-      const rawScore = r.managerScore != null ? Number(r.managerScore) : (r.employeeOverallScore != null ? Number(r.employeeOverallScore) : 0);
       const isMe = isResponseForUser(r);
       const key = (info.employeeCode || info.employeeName || '').toLowerCase().trim();
       if (!key) return;
-      if (!empMap.has(key) || rawScore > (empMap.get(key)?.score || 0)) {
+      const existing = empMap.get(key);
+      if (existing) {
+        existing.scores.push(monthScore);
+        if (isMe) existing.isMe = true;
+      } else {
         empMap.set(key, {
           name: info.employeeName,
           code: info.employeeCode,
-          score: rawScore,
+          scores: [monthScore],
           isMe
         });
       }
     });
 
-    if (activeEmpResponse) {
-      const myInfo = getEmployeeDisplayInfo(activeEmpResponse);
-      const myScore = activeEmpResponse.managerScore != null
-        ? Number(activeEmpResponse.managerScore)
-        : (activeEmpResponse.employeeOverallScore != null ? Number(activeEmpResponse.employeeOverallScore) : liveEmployeeScore.overallScore);
-      const myKey = (myInfo.employeeCode || myInfo.employeeName || (user as any)?.first_name || 'me').toLowerCase().trim();
-      if (!empMap.has(myKey) || myScore > (empMap.get(myKey)?.score || 0)) {
-        empMap.set(myKey, {
-          name: myInfo.employeeName || user?.full_name || `${(user as any)?.first_name || ''} ${(user as any)?.last_name || ''}`.trim() || 'You',
-          code: myInfo.employeeCode || '',
-          score: myScore,
-          isMe: true
-        });
-      }
-    }
-
     const membersList = Array.from(empMap.values())
+      .map(m => ({
+        name: m.name,
+        code: m.code,
+        score: Number((m.scores.reduce((a, b) => a + b, 0) / m.scores.length).toFixed(2)),
+        isMe: m.isMe
+      }))
       .sort((a, b) => b.score - a.score)
       .map((m, idx) => ({ ...m, rank: idx + 1 }));
 
@@ -13121,15 +13298,12 @@ export const EvaluationTab: React.FC = () => {
   })();
 
   const periodDisplayLabel = (() => {
-    const raw = activeEmpResponse?.periodName || activeCycle?.periodName || activeCycle?.name || '';
-    if (raw.includes('(')) {
-      const match = raw.match(/-\s*([A-Za-z]+)\)/);
-      const yearMatch = raw.match(/\d{4}/);
-      if (match && yearMatch) {
-        return `${match[1]}'${yearMatch[0].slice(-2)}`;
-      }
-    }
-    return raw || "Sep'26";
+    const now = new Date();
+    const targetDate = now.getDate() <= 10
+      ? new Date(now.getFullYear(), now.getMonth() - 1, 1)
+      : now;
+    const shortMonths = ['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec'];
+    return `${shortMonths[targetDate.getMonth()]}'${String(targetDate.getFullYear()).slice(-2)}`;
   })();
 
   if (isPageLoading) {
@@ -19789,9 +19963,20 @@ export const EvaluationTab: React.FC = () => {
                     </div>
 
                     {/* People Counter Badge */}
-                    <div className="text-[11px] font-bold text-slate-600 bg-slate-100/80 px-2.5 py-1 rounded-md border border-slate-200/60 shrink-0 self-end md:self-auto">
-                      {reportFilteredResponses.length} {reportFilteredResponses.length === 1 ? 'person' : 'people'}
-                    </div>
+                    {(() => {
+                      const uniqPeople = new Set<string>();
+                      reportFilteredResponses.forEach(r => {
+                        const { employeeCode, employeeName } = getEmployeeDisplayInfo(r);
+                        const empKey = String(employeeCode || employeeName || r.id).trim().toLowerCase();
+                        if (empKey) uniqPeople.add(empKey);
+                      });
+                      const uniquePeopleCount = uniqPeople.size;
+                      return (
+                        <div className="text-[11px] font-bold text-slate-600 bg-slate-100/80 px-2.5 py-1 rounded-md border border-slate-200/60 shrink-0 self-end md:self-auto">
+                          {uniquePeopleCount} {uniquePeopleCount === 1 ? 'person' : 'people'}
+                        </div>
+                      );
+                    })()}
                   </div>
                 </div>
 
@@ -23168,8 +23353,8 @@ export const EvaluationTab: React.FC = () => {
                             const mgrObj = uniqueManagers.find(m => m.name === newMgrName);
                             formsForThisMgr = mgrObj ? Array.from(mgrObj.forms) : [];
                             if (formsForThisMgr.length === 1) {
-                              // Automatically select the single form and load its deliverables!
-                              handleFormChange(formsForThisMgr[0]);
+                              // Automatically select the single form and load its deliverables for this exact manager!
+                              handleFormChange(formsForThisMgr[0], newMgrName);
                             } else {
                               setMgrEditSelectedFormTitle('all');
                             }
@@ -23203,17 +23388,35 @@ export const EvaluationTab: React.FC = () => {
                           }
                         };
 
-                        const handleFormChange = (newFormTitle: string) => {
+                        const handleFormChange = (newFormTitle: string, managerOverride?: string) => {
                           setMgrEditSelectedFormTitle(newFormTitle);
                           if (newFormTitle === 'all') return;
 
-                          // Find a response with this form title to reload its categories, cadence & members
-                          const sampleResp = deptResponses.find(r => String((r as any).form || r.periodName || '').trim() === newFormTitle);
+                          const effectiveMgrName = managerOverride !== undefined ? managerOverride : mgrEditSelectedManagerName;
+
+                          // Find a response matching BOTH the selected manager (if not 'all') and form title
+                          const sampleResp =
+                            (effectiveMgrName !== 'all'
+                              ? deptResponses.find(r =>
+                                  String((r as any).form || r.periodName || '').trim() === newFormTitle &&
+                                  String(r.reportingManager || (r as any).reporting_manager || (r as any).managerName || '').trim() === effectiveMgrName
+                                )
+                              : undefined) ||
+                            deptResponses.find(r => String((r as any).form || r.periodName || '').trim() === newFormTitle);
+
                           if (sampleResp) {
                             setMgrEditFormName((sampleResp as any).form || sampleResp.periodName || newFormTitle);
                             setMgrEditPeriod(sampleResp.periodName || (sampleResp as any).form || newFormTitle);
+                            if (sampleResp.cycleId) {
+                              setMgrEditCycleId(sampleResp.cycleId);
+                              const matchedCycle = cycles.find(c => c.id === sampleResp.cycleId);
+                              if (matchedCycle) setMgrEditTargetCycle(matchedCycle);
+                            }
 
-                            const rCats = (sampleResp as any).categories || (sampleResp as any).metrics_data?.categories;
+                            const rCats =
+                              (sampleResp as any).categories ||
+                              (sampleResp as any).metrics_data?.categories ||
+                              cycles.find(c => c.id === sampleResp.cycleId)?.categories;
                             if (rCats && Array.isArray(rCats) && rCats.length > 0) {
                               setMgrEditCategories(JSON.parse(JSON.stringify(rCats)));
                             }
@@ -23225,7 +23428,7 @@ export const EvaluationTab: React.FC = () => {
                             const formEmpIds = deptResponses
                               .filter(r => {
                                 const matchForm = String((r as any).form || r.periodName || '').trim() === newFormTitle;
-                                const matchMgr = mgrEditSelectedManagerName === 'all' || String(r.reportingManager || (r as any).reporting_manager || (r as any).managerName || '').trim() === mgrEditSelectedManagerName;
+                                const matchMgr = effectiveMgrName === 'all' || String(r.reportingManager || (r as any).reporting_manager || (r as any).managerName || '').trim() === effectiveMgrName;
                                 return matchForm && matchMgr;
                               })
                               .map(r => String(r.employeeId || r.employeeCode || ''))

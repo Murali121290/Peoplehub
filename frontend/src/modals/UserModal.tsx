@@ -125,11 +125,11 @@ const UserModal: React.FC<UserModalProps> = ({ user, onClose }) => {
   };
 
   const handleEmployeeSelect = (e: React.ChangeEvent<HTMLSelectElement>) => {
-    const employeeId = Number(e.target.value);
+    const employeeId = String(e.target.value);
 
     setSelectedEmployee(employeeId);
 
-    const employee = employees.find((emp: any) => emp.id === employeeId);
+    const employee = employees.find((emp: any) => String(emp.employee_id) === employeeId);
 
     if (!employee) return;
 
@@ -142,7 +142,7 @@ const UserModal: React.FC<UserModalProps> = ({ user, onClose }) => {
     setFormData({
       ...formData,
 
-      employee_id: employee.id,
+      employee_id: employee.employee_id,
 
       full_name: `${employee.first_name} ${employee.last_name}`,
 
@@ -178,7 +178,7 @@ const UserModal: React.FC<UserModalProps> = ({ user, onClose }) => {
               placeholder="Select Employee"
               options={employees.map((emp: any) => ({
                 label: `${emp.first_name} ${emp.last_name}`,
-                value: emp.id,
+                value: emp.employee_id,
               }))}
             />
           </FormField>

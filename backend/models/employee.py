@@ -43,6 +43,7 @@ class Employee(db.Model):
     joining_date = db.Column(db.Date)
 
     reporting_manager = db.Column(db.String(100))
+    reporting_manager_id = db.Column(db.String(50), nullable=True)
 
     salary = db.Column(db.Float)
 

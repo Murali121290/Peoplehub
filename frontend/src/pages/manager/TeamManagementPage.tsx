@@ -8,6 +8,7 @@ import PermissionApprovalPage from "./PermissionApprovalPage";
 import RegularizationApprovalPage from "./RegularizationApprovalPage";
 import { socket } from "../../services/socket";
 import { debounce } from "../../utils/debounce";
+import { getRecursiveReportingIdentifiers, isRequestUnderManager } from "../../utils/reportingUtils";
 import {
   CalendarDaysIcon,
   ShieldCheckIcon,
@@ -83,48 +84,6 @@ const TeamManagementPage: React.FC = () => {
     regularization: 0
   });
 
-  const checkManagerMatch = (reportingManager: string | null | undefined, managerFullName: string | null | undefined): boolean => {
-    if (!reportingManager || !managerFullName) return false;
-    const repManagerClean = reportingManager.replace(/\s+/g, " ").trim().toLowerCase();
-    const managerName = managerFullName.replace(/\s+/g, " ").trim().toLowerCase();
-
-    if (repManagerClean === managerName) return true;
-    const repParts = repManagerClean.split(/\s+/);
-    const mgParts = managerName.split(/\s+/);
-
-    if (repParts.length === 1 && mgParts.length > 0 && mgParts[0] === repParts[0]) return true;
-    if (mgParts.length === 1 && repParts.length > 0 && repParts[0] === mgParts[0]) return true;
-    return false;
-  };
-
-  const getRecursiveReportingIdentifiers = (managerFullName: string, employeesList: any[]) => {
-    const allowed = new Set<string>();
-    if (!managerFullName || !employeesList.length) return allowed;
-
-    const queue: string[] = [managerFullName];
-    const visitedManagers = new Set<string>([managerFullName.trim().toLowerCase()]);
-
-    while (queue.length > 0) {
-      const currentMgr = queue.shift()!;
-      for (const emp of employeesList) {
-        if (checkManagerMatch(emp.reporting_manager, currentMgr)) {
-          const empFullName = `${emp.first_name || ""} ${emp.last_name || ""}`.trim() || emp.name || "";
-
-          if (emp.employee_id) allowed.add(String(emp.employee_id).toLowerCase());
-          if (empFullName) allowed.add(empFullName.toLowerCase());
-
-          const empFullNameClean = empFullName.toLowerCase();
-          if (empFullNameClean && !visitedManagers.has(empFullNameClean)) {
-            visitedManagers.add(empFullNameClean);
-            queue.push(empFullName);
-          }
-        }
-      }
-    }
-
-    return allowed;
-  };
-
   const fetchNotificationCounts = async () => {
     try {
       const isAdmin = user?.access_level?.toLowerCase() === "admin" || user?.access_level?.toLowerCase() === "hr";
@@ -140,7 +99,7 @@ const TeamManagementPage: React.FC = () => {
         console.error("Failed to fetch employees for team counts", err);
       }
 
-      const reportingSet = getRecursiveReportingIdentifiers(userFullName, activeEmployees);
+      const reportingSet = getRecursiveReportingIdentifiers(userFullName, activeEmployees, user?.employee_id);
 
       // Fetch shift/WFH requests
       const shiftResponse = await fetch(`${BASE_URL}/shifts/`, {
@@ -154,13 +113,13 @@ const TeamManagementPage: React.FC = () => {
 
       const filterByManager = (req: any): boolean => {
         if (isAdmin) return true;
-        const isDirect = checkManagerMatch(req.reporting_manager, userFullName);
-        const reqEmpId = String(req.employee_id || "").toLowerCase();
-        const reqUserDbId = String(req.user_id || req.employee_db_id || "").toLowerCase();
-        const reqEmpName = String(req.employee_name || "").trim().toLowerCase();
-        const reqRepMgr = String(req.reporting_manager || "").trim().toLowerCase();
-        const isRecursive = reportingSet.has(reqEmpId) || reportingSet.has(reqUserDbId) || reportingSet.has(reqEmpName) || (reqRepMgr ? reportingSet.has(reqRepMgr) : false);
-        return Boolean(isDirect || isRecursive);
+        return isRequestUnderManager(
+          req,
+          { full_name: userFullName, employee_id: user?.employee_id },
+          reportingSet,
+          activeEmployees,
+          { checkHandover: true }
+        );
       };
 
       // Count pending shift requests (excluding WFH and ODW)

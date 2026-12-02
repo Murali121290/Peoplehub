@@ -9,6 +9,9 @@ import toast from "react-hot-toast";
 import { BookLoader } from "../../components/ui/Spinner";
 import { formatDateStr } from "../../utils/date";
 import { generateFinancialYears, generateCyclesForYear, getCurrentCycleValue } from "../../utils/cycle";
+import { OvertimeODWApprovalModal, OvertimeDetailData } from "./modals/OvertimeODWApprovalModal";
+import { getEmployees } from "../../services/employeesCache";
+import { checkManagerMatch, getRecursiveReportingIdentifiers, isRequestUnderManager } from "../../utils/reportingUtils";
 
 const BASE_URL = `${API_URL}/api`;
 
@@ -82,6 +85,51 @@ const ShiftApprovalPage: React.FC<ShiftApprovalPageProps> = ({ isOdwOnly = false
   }, [selectedYear, years]);
   const [selectedCycle, setSelectedCycle] = useState<string>(getCurrentCycleValue());
   const [processingId, setProcessingId] = useState<number | null>(null);
+  const [overtimeModalData, setOvertimeModalData] = useState<OvertimeDetailData | null>(null);
+  const [isLoadingOvertimeDays, setIsLoadingOvertimeDays] = useState(false);
+
+  const handleApproveClick = async (item: any) => {
+    // If this is an Overtime ODW benefit application, open detailed verification popup
+    const isOvertimeOdw = isOdwOnly && (
+      (item.reason || "").includes("Overtime Compensation") ||
+      (item.requested_shift || "").includes("Day(s) ODW") ||
+      (item.current_shift || "").includes("Day(s) ODW")
+    );
+
+    if (isOvertimeOdw) {
+      setOvertimeModalData({
+        requestId: item.id,
+        employeeId: item.employee_id,
+        employeeName: item.employee_name,
+        requestedShift: item.requested_shift || item.current_shift || "ODW Benefit",
+        reason: item.reason,
+        status: item.status,
+        fromDate: item.from_date,
+        toDate: item.to_date,
+        days: []
+      });
+      setIsLoadingOvertimeDays(true);
+      try {
+        const res = await fetch(`${BASE_URL}/shifts/${item.id}/overtime-days`, {
+          headers: {
+            "Authorization": `Bearer ${token}`
+          }
+        });
+        const data = await res.json();
+        if (data.success && data.days) {
+          setOvertimeModalData(prev => prev ? { ...prev, days: data.days } : null);
+        }
+      } catch (err) {
+        console.error("Failed to load overtime days breakdown", err);
+      } finally {
+        setIsLoadingOvertimeDays(false);
+      }
+      return;
+    }
+
+    // Default regular approval
+    handleUpdateShiftStatus(item.id, "Approved");
+  };
   const [searchQuery, setSearchQuery] = useState("");
   const [statusFilter, setStatusFilter] = useState("All");
   const [expandedReasons, setExpandedReasons] = useState<Record<number, boolean>>({});
@@ -104,13 +152,8 @@ const ShiftApprovalPage: React.FC<ShiftApprovalPageProps> = ({ isOdwOnly = false
 
   const fetchEmployees = async () => {
     try {
-      const res = await fetch(`${BASE_URL}/employees/`, {
-        headers: { "Authorization": `Bearer ${token}` }
-      });
-      if (res.ok) {
-        const data = await res.json();
-        setTeamEmployees(Array.isArray(data) ? data : []);
-      }
+      const data = await getEmployees();
+      setTeamEmployees(Array.isArray(data) ? data : []);
     } catch (err) {
       console.error("Failed to fetch employees", err);
     }
@@ -189,60 +232,11 @@ const ShiftApprovalPage: React.FC<ShiftApprovalPageProps> = ({ isOdwOnly = false
     fetchEmployees();
   }, []);
 
-  const checkManagerMatch = (reportingManager: string | null | undefined, managerFullName: string | null | undefined) => {
-    if (!reportingManager || !managerFullName) return false;
-    const repManagerClean = reportingManager.replace(/\s+/g, " ").trim().toLowerCase();
-    const managerName = managerFullName.replace(/\s+/g, " ").trim().toLowerCase();
-
-    if (repManagerClean === managerName) return true;
-
-    const repManagerParts = repManagerClean.split(/\s+/);
-    const loggedManagerParts = managerName.split(/\s+/);
-
-    if (repManagerParts.length === 1 && loggedManagerParts.length > 0) {
-      if (loggedManagerParts[0] === repManagerParts[0]) return true;
-    }
-
-    if (loggedManagerParts.length === 1 && repManagerParts.length > 0) {
-      if (repManagerParts[0] === loggedManagerParts[0]) return true;
-    }
-
-    return false;
-  };
-
-  const getRecursiveReportingIdentifiers = (managerFullName: string, employeesList: any[]) => {
-    const allowed = new Set<string>();
-    if (!managerFullName || !employeesList.length) return allowed;
-
-    const queue: string[] = [managerFullName];
-    const visitedManagers = new Set<string>([managerFullName.trim().toLowerCase()]);
-
-    while (queue.length > 0) {
-      const currentMgr = queue.shift()!;
-      for (const emp of employeesList) {
-        if (checkManagerMatch(emp.reporting_manager, currentMgr)) {
-          const empFullName = `${emp.first_name || ""} ${emp.last_name || ""}`.trim() || emp.name || "";
-
-          if (emp.employee_id) allowed.add(String(emp.employee_id).toLowerCase());
-          if (empFullName) allowed.add(empFullName.toLowerCase());
-
-          const empFullNameClean = empFullName.toLowerCase();
-          if (empFullNameClean && !visitedManagers.has(empFullNameClean)) {
-            visitedManagers.add(empFullNameClean);
-            queue.push(empFullName);
-          }
-        }
-      }
-    }
-
-    return allowed;
-  };
-
   const userFullName = user?.full_name || `${(user as any)?.first_name || ""} ${(user as any)?.last_name || ""}`.trim();
   const reportingIdentifiers = useMemo(() => {
     if (!userFullName || user?.access_level?.toLowerCase() === "admin") return new Set<string>();
-    return getRecursiveReportingIdentifiers(userFullName, teamEmployees);
-  }, [userFullName, user?.access_level, teamEmployees]);
+    return getRecursiveReportingIdentifiers(userFullName, teamEmployees, user?.employee_id);
+  }, [userFullName, user?.employee_id, user?.access_level, teamEmployees]);
 
   const safeManagerShiftRequests = shiftRequests.filter((req: any) => {
     const reqType = (req.request_type || "").trim().toLowerCase();
@@ -252,15 +246,15 @@ const ShiftApprovalPage: React.FC<ShiftApprovalPageProps> = ({ isOdwOnly = false
       if (reqType === "one day wages" || reqType === "odw" || reqType === "wfh") return false;
     }
 
-    const isDirectManager = checkManagerMatch(req.reporting_manager, userFullName);
-    const isRecursiveReport = (
-      (req.employee_id && reportingIdentifiers.has(String(req.employee_id).toLowerCase())) ||
-      (req.employee_name && reportingIdentifiers.has(String(req.employee_name).trim().toLowerCase())) ||
-      (req.reporting_manager && reportingIdentifiers.has(String(req.reporting_manager).trim().toLowerCase()))
-    );
     const isAdmin = user?.access_level?.toLowerCase() === "admin" || user?.access_level?.toLowerCase() === "hr";
-
-    const isManager = isDirectManager || isRecursiveReport || isAdmin;
+    const isManager =
+      isAdmin ||
+      isRequestUnderManager(
+        req,
+        { full_name: userFullName, employee_id: user?.employee_id },
+        reportingIdentifiers,
+        teamEmployees
+      );
     if (!isManager) return false;
 
     if (statusFilter !== "All" && req.status !== statusFilter) return false;
@@ -287,16 +281,21 @@ const ShiftApprovalPage: React.FC<ShiftApprovalPageProps> = ({ isOdwOnly = false
     return true;
   });
 
-  const handleUpdateShiftStatus = async (id: number, newStatus: string) => {
+  const handleUpdateShiftStatus = async (id: number, newStatus: string, approvedShift?: string, approvedReason?: string) => {
     try {
       setProcessingId(id);
       const endpoint = newStatus === "Approved" ? "approve" : "reject";
+      const bodyPayload = approvedShift || approvedReason ? {
+        approved_shift: approvedShift,
+        approved_reason: approvedReason
+      } : {};
       const response = await fetch(`${BASE_URL}/shifts/${endpoint}/${id}`, {
         method: "PUT",
         headers: {
           "Content-Type": "application/json",
           "Authorization": `Bearer ${token}`
-        }
+        },
+        body: Object.keys(bodyPayload).length > 0 ? JSON.stringify(bodyPayload) : undefined
       });
       if (!response.ok) {
         const errData = await response.json().catch(() => null);
@@ -305,6 +304,7 @@ const ShiftApprovalPage: React.FC<ShiftApprovalPageProps> = ({ isOdwOnly = false
 
       const label = isOdwOnly ? "ODW request" : "Shift request";
       toast.success(`${label} ${newStatus.toLowerCase()}`);
+      setOvertimeModalData(null);
       fetchShiftRequests();
     } catch (error: any) {
       console.error(error);
@@ -630,7 +630,7 @@ const ShiftApprovalPage: React.FC<ShiftApprovalPageProps> = ({ isOdwOnly = false
                               <Button
                                 variant="primary"
                                 size="sm"
-                                onClick={() => handleUpdateShiftStatus(item.id, "Approved")}
+                                onClick={() => handleApproveClick(item)}
                                 disabled={processingId === item.id}
                                 className="!py-1 !px-2.5 !text-[10px] shadow-sm bg-success-600 hover:bg-success-700 border-success-600 text-white"
                               >
@@ -700,6 +700,19 @@ const ShiftApprovalPage: React.FC<ShiftApprovalPageProps> = ({ isOdwOnly = false
         </div>
       </Card>
       {/* Manager Direct Log Shift / WFH Modal */}
+      {/* Overtime ODW Verification & Approval Popup */}
+      {overtimeModalData && (
+        <OvertimeODWApprovalModal
+          isOpen={!!overtimeModalData}
+          data={overtimeModalData}
+          isLoadingDays={isLoadingOvertimeDays}
+          isProcessing={processingId === overtimeModalData?.requestId}
+          onApprove={(id, approvedShift, approvedReason) => handleUpdateShiftStatus(id, "Approved", approvedShift, approvedReason)}
+          onReject={(id) => handleUpdateShiftStatus(id, "Rejected")}
+          onClose={() => setOvertimeModalData(null)}
+        />
+      )}
+
       {showManagerLogModal && (
         <div className="fixed inset-0 bg-neutral-900/60 backdrop-blur-xs flex items-center justify-center z-50 p-4">
           <div className="bg-white rounded-2xl shadow-xl w-full max-w-lg overflow-hidden border border-neutral-200 animate-in fade-in zoom-in-95 duration-200">

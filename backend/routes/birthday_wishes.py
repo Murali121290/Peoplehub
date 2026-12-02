@@ -9,6 +9,20 @@ from extensions import socketio
 
 birthday_wishes_bp = Blueprint("birthday_wishes", __name__)
 
+def _resolve_employee(emp_identifier):
+    """Resolve an Employee by employee_id (code), primary key id, or user_id."""
+    if emp_identifier is None or str(emp_identifier).strip() == "":
+        return None
+    emp = Employee.query.filter_by(employee_id=str(emp_identifier).strip()).first()
+    if emp:
+        return emp
+    try:
+        int_id = int(emp_identifier)
+    except (TypeError, ValueError):
+        return None
+    return Employee.query.get(int_id) or Employee.query.filter_by(user_id=int_id).first()
+
+
 @birthday_wishes_bp.route("/", methods=["POST"])
 def send_birthday_wish():
     try:
@@ -20,27 +34,17 @@ def send_birthday_wish():
         if not sender_id or not receiver_id or not message:
             return jsonify({"success": False, "error": "Missing required fields"}), 400
 
-        # Resolve sender: check by employee_id string first (e.g. "2150"), then fallback to primary key id
-        sender = Employee.query.filter(Employee.employee_id == str(sender_id)).first()
-        if not sender:
-            sender = Employee.query.get(sender_id)
-
-        # Resolve receiver: check by primary key id, fallback to employee_id string
-        receiver = Employee.query.get(receiver_id)
-        if not receiver:
-            receiver = Employee.query.filter(Employee.employee_id == str(receiver_id)).first()
-
+        # Resolve sender and receiver before DB insert so FK constraints use employees.id
+        sender = _resolve_employee(sender_id)
+        receiver = _resolve_employee(receiver_id)
         if not sender or not receiver:
             return jsonify({"success": False, "error": "Sender or Receiver not found"}), 404
-
-        actual_sender_id = sender.id
-        actual_receiver_id = receiver.id
 
         # One employee can send only one birthday wish per birthday (checked by date today)
         today_start = datetime.combine(date.today(), datetime.min.time())
         existing = BirthdayWish.query.filter(
-            BirthdayWish.sender_id == actual_sender_id,
-            BirthdayWish.receiver_id == actual_receiver_id,
+            BirthdayWish.sender_id == sender.id,
+            BirthdayWish.receiver_id == receiver.id,
             BirthdayWish.created_at >= today_start
         ).first()
 
@@ -48,8 +52,8 @@ def send_birthday_wish():
             return jsonify({"success": False, "error": "You have already sent birthday wishes today."}), 400
 
         wish = BirthdayWish(
-            sender_id=actual_sender_id,
-            receiver_id=actual_receiver_id,
+            sender_id=sender.id,
+            receiver_id=receiver.id,
             message=message,
             status="Sent",
             thanked=False
@@ -82,7 +86,7 @@ def send_birthday_wish():
             "related_id": wish.id,
             "related_type": "birthday_wish",
             "thanked": False,
-            "sender_employee_id": sender_id
+            "sender_employee_id": sender.employee_id or sender_id
         }
 
         # Emit birthday_wish_sent to receiver's socket room
@@ -146,14 +150,14 @@ def send_thanks(wish_id):
             "related_id": wish_id,
             "related_type": "birthday_thanks",
             "thanked": True,
-            "sender_employee_id": wish.receiver_id # sender of thanks is receiver of wish
+            "sender_employee_id": receiver.employee_id or wish.receiver_id # sender of thanks is receiver of wish
         }
 
         # Emit birthday_thanks_sent to sender's socket room
         socketio.emit(
             "birthday_thanks_sent",
             notif_dict,
-            to=str(wish.sender_id)
+            to=str(sender.employee_id or wish.sender_id)
         )
 
         return jsonify({
