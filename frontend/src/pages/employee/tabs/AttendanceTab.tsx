@@ -495,7 +495,7 @@ const AttendanceTab: React.FC<AttendanceTabProps> = ({ attendanceData: initialAt
   }, [selectedMonth, selectedYear, userId]);
 
   useEffect(() => {
-    const targetEmpId = currentEmployee?.id || loggedInEmployeeDbId;
+    const targetEmpId = currentEmployee?.employee_id || loggedInEmployeeDbId;
     if (!resolvingCell || !targetEmpId) return;
     const fetchBalances = async () => {
       setIsBalancesLoading(true);
@@ -523,7 +523,7 @@ const AttendanceTab: React.FC<AttendanceTabProps> = ({ attendanceData: initialAt
 
 
   const submitResolveAbsent = async (action: string) => {
-    const targetEmpId = currentEmployee?.id || loggedInEmployeeDbId;
+    const targetEmpId = currentEmployee?.employee_id || loggedInEmployeeDbId;
     if (!resolvingCell || !targetEmpId) return;
 
     if (!resolveReason.trim()) {
@@ -566,7 +566,7 @@ const AttendanceTab: React.FC<AttendanceTabProps> = ({ attendanceData: initialAt
   };
 
   const submitResolveWeekend = async () => {
-    const targetEmpId = currentEmployee?.id || loggedInEmployeeDbId;
+    const targetEmpId = currentEmployee?.employee_id || loggedInEmployeeDbId;
     if (!resolvingWeekendCell || !targetEmpId) return;
 
     if (!fromTime || !toTime) {
@@ -620,7 +620,7 @@ const AttendanceTab: React.FC<AttendanceTabProps> = ({ attendanceData: initialAt
   };
 
   const submitRegularizationRequest = async () => {
-    const targetEmpId = currentEmployee?.id || loggedInEmployeeDbId;
+    const targetEmpId = currentEmployee?.employee_id || loggedInEmployeeDbId;
     if (!regularizingCell || !targetEmpId) return;
 
     if (!regCheckIn || !regCheckOut) {
@@ -676,7 +676,7 @@ const AttendanceTab: React.FC<AttendanceTabProps> = ({ attendanceData: initialAt
 
 
   const submitPermissionRequest = async () => {
-    const targetEmpId = currentEmployee?.id || loggedInEmployeeDbId;
+    const targetEmpId = currentEmployee?.employee_id || loggedInEmployeeDbId;
     if (!resolvingPermissionCell || !targetEmpId) return;
 
     if (!permFromTime || !permToTime) {

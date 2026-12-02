@@ -4752,8 +4752,31 @@ def approve_attendance(employee_id):
 # Employee Resolution Endpoints (called from Employee Dashboard)
 # ─────────────────────────────────────────────────────────────────────────────
 
+def _resolve_employee_for_self_action(employee_id):
+    """Resolve the acting employee strictly by company employee_id, verified against JWT if present."""
+    from models.employee import Employee
+    from utils.jwt_helper import get_jwt_identity
+
+    jwt_uid = None
+    try:
+        jwt_uid = get_jwt_identity()
+    except Exception:
+        jwt_uid = None
+
+    # Do NOT fall back to Employee.user_id or Employee.id from the URL parameter:
+    # numeric IDs overlap across tables (e.g. Barani's employees.id == Yasmin's user_id == 95),
+    # which previously routed one employee's regularization onto another employee's attendance row.
+    emp = Employee.query.filter_by(employee_id=str(employee_id)).first()
+    if jwt_uid is not None:
+        # When an Authorization header is present, ensure stale/mismatched client IDs cannot act on another user.
+        jwt_emp = Employee.query.filter_by(user_id=int(jwt_uid)).first()
+        if jwt_emp and (not emp or emp.id != jwt_emp.id):
+            return jwt_emp
+    return emp
+
+
 @attendance_bp.route(
-    "/submit-regularization/<int:employee_id>",
+    "/submit-regularization/<employee_id>",
     methods=["PUT"]
 )
 def submit_regularization(employee_id):
@@ -4770,16 +4793,15 @@ def submit_regularization(employee_id):
 
         target_date = datetime.strptime(target_date_str, "%Y-%m-%d").date()
 
-        from models.employee import Employee
-        emp = Employee.query.filter_by(employee_id=str(employee_id)).first() or Employee.query.filter_by(user_id=employee_id).first() or Employee.query.get(employee_id)
-        if not emp:
+        emp = _resolve_employee_for_self_action(employee_id)
+        if not emp or not emp.user_id:
             return jsonify({"success": False, "error": "Employee not found"}), 404
 
         # Parse check_in / check_out as full datetime on that date
         check_in_dt = datetime.combine(target_date, datetime.strptime(check_in_str, "%H:%M").time())
         check_out_dt = datetime.combine(target_date, datetime.strptime(check_out_str, "%H:%M").time())
 
-        target_user_id = emp.user_id if (emp and emp.user_id) else employee_id
+        target_user_id = emp.user_id
 
         attendance = Attendance.query.filter_by(
             user_id=target_user_id,
@@ -4955,7 +4977,7 @@ def get_pending_regularizations(manager_user_id):
 
 
 @attendance_bp.route(
-    "/apply-leave/<int:employee_id>",
+    "/apply-leave/<employee_id>",
     methods=["PUT"]
 )
 def apply_leave_for_absent_day(employee_id):
@@ -4970,12 +4992,11 @@ def apply_leave_for_absent_day(employee_id):
 
         target_date = datetime.strptime(target_date_str, "%Y-%m-%d").date()
 
-        from models.employee import Employee
-        emp = Employee.query.filter_by(employee_id=str(employee_id)).first() or Employee.query.filter_by(user_id=employee_id).first() or Employee.query.get(employee_id)
-        if not emp:
+        emp = _resolve_employee_for_self_action(employee_id)
+        if not emp or not emp.user_id:
             return jsonify({"success": False, "error": "Employee not found"}), 404
 
-        target_user_id = emp.user_id if (emp and emp.user_id) else employee_id
+        target_user_id = emp.user_id
 
         # Deduct leave balance from employee_leave_balances table
         from models.leave import EmployeeLeaveBalance
@@ -5065,7 +5086,7 @@ def apply_leave_for_absent_day(employee_id):
 
 
 @attendance_bp.route(
-    "/accept-lop/<int:employee_id>",
+    "/accept-lop/<employee_id>",
     methods=["PUT"]
 )
 def accept_lop(employee_id):
@@ -5079,12 +5100,11 @@ def accept_lop(employee_id):
 
         target_date = datetime.strptime(target_date_str, "%Y-%m-%d").date()
 
-        from models.employee import Employee
-        emp = Employee.query.filter_by(employee_id=str(employee_id)).first() or Employee.query.filter_by(user_id=employee_id).first() or Employee.query.get(employee_id)
-        if not emp:
+        emp = _resolve_employee_for_self_action(employee_id)
+        if not emp or not emp.user_id:
             return jsonify({"success": False, "error": "Employee not found"}), 404
 
-        target_user_id = emp.user_id if (emp and emp.user_id) else employee_id
+        target_user_id = emp.user_id
 
         msg_entry = {
             "id": f"msg_{int(datetime.now().timestamp())}",
@@ -5301,7 +5321,7 @@ def reject_attendance(employee_id):
 
 
 @attendance_bp.route(
-    "/reply-clarification/<int:employee_id>",
+    "/reply-clarification/<employee_id>",
     methods=["PUT"]
 )
 def reply_clarification(employee_id):
@@ -5315,12 +5335,11 @@ def reply_clarification(employee_id):
         else:
             target_date = get_last_working_day()
 
-        from models.employee import Employee
-        emp = Employee.query.filter_by(employee_id=str(employee_id)).first() or Employee.query.filter_by(user_id=employee_id).first() or Employee.query.get(employee_id)
-        if not emp:
+        emp = _resolve_employee_for_self_action(employee_id)
+        if not emp or not emp.user_id:
             return jsonify({"success": False, "error": "Employee not found"}), 404
 
-        target_user_id = emp.user_id if (emp and emp.user_id) else employee_id
+        target_user_id = emp.user_id
 
         attendances = Attendance.query.filter_by(
             user_id=target_user_id,
