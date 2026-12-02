@@ -1834,43 +1834,55 @@ def export_rankings_matrix():
                         if d_str not in emp_rec["daily_scores"]:
                             emp_rec["daily_scores"][d_str] = "Not Filled"
 
-            # 2. Process weekly_records (for weekly cadence evaluations like Media & Qbend teams)
+            # 2. Process weekly_records and monthly_records using a shared range handler
             weekly_recs = m_data.get("weekly_records", []) if isinstance(m_data, dict) else []
-            if isinstance(weekly_recs, list) and len(weekly_recs) > 0:
-                emp_rec["cadence_type"] = "weekly"
-                for w in weekly_recs:
-                    w_start_str = w.get("startDate")
-                    w_end_str = w.get("endDate")
-                    if not w_start_str or not w_end_str:
+            monthly_recs = m_data.get("monthly_records", []) if isinstance(m_data, dict) else []
+
+            def _apply_range_records(recs, cadence_label, set_direct_score=False):
+                if not isinstance(recs, list) or len(recs) == 0:
+                    return
+                if emp_rec.get("cadence_type") != "daily":
+                    emp_rec["cadence_type"] = cadence_label
+                for rec in recs:
+                    r_start_str = rec.get("startDate")
+                    r_end_str = rec.get("endDate")
+                    if not r_start_str or not r_end_str:
                         continue
                     try:
-                        ws_d = date.fromisoformat(w_start_str)
-                        we_d = date.fromisoformat(w_end_str)
+                        rs_d = date.fromisoformat(r_start_str)
+                        re_d = date.fromisoformat(r_end_str)
                     except Exception:
                         continue
+                    if re_d < start_date or rs_d > end_date:
+                        continue
 
-                    status = w.get("status")
-                    mgr_sc = w.get("managerScore")
-                    emp_sc = w.get("employeeScore") or w.get("earnedScore")
-                    if status in ["manager_approved", "approved"] or (mgr_sc is not None and float(mgr_sc) > 0):
-                        w_val = round(float(mgr_sc if mgr_sc is not None else emp_sc or 0), 2)
-                    elif status in ["submitted_to_manager", "submitted"]:
-                        w_val = "Approval needed"
+                    status_val = str(rec.get("status") or "").lower().strip()
+                    mgr_sc = rec.get("managerScore")
+                    emp_sc = rec.get("employeeScore") or rec.get("earnedScore")
+                    if status_val in ["manager_approved", "approved", "completed"] or (mgr_sc is not None and float(mgr_sc) > 0):
+                        r_val = round(float(mgr_sc if mgr_sc is not None else emp_sc or 0), 2)
+                        if set_direct_score and emp_rec.get("direct_eval_score") is None:
+                            emp_rec["direct_eval_score"] = r_val
+                    elif status_val in ["submitted_to_manager", "submitted", "manager_review"] or "submit" in status_val:
+                        r_val = "Approval needed"
                     else:
-                        w_val = "Not Filled"
+                        r_val = "Not Filled"
 
                     for d_str in date_cols:
                         try:
                             dt = date.fromisoformat(d_str)
-                            if ws_d <= dt <= we_d:
-                                # Prioritize daily score if already present, otherwise set weekly score
-                                if d_str not in emp_rec["daily_scores"] or emp_rec["daily_scores"][d_str] == "Not Filled":
-                                    emp_rec["daily_scores"][d_str] = w_val
+                            if rs_d <= dt <= re_d:
+                                cur_val = emp_rec["daily_scores"].get(d_str)
+                                if cur_val is None or cur_val == "" or (cur_val == "Not Filled" and r_val != "Not Filled"):
+                                    emp_rec["daily_scores"][d_str] = r_val
                         except Exception:
                             pass
 
+            _apply_range_records(weekly_recs, "weekly")
+            _apply_range_records(monthly_recs, "periodic", set_direct_score=True)
+
             # 3. Process periodic / single-milestone evaluations ONLY when no daily/weekly/monthly sub-records exist
-            has_sub_records = bool(daily_recs or weekly_recs or (isinstance(m_data, dict) and m_data.get('monthly_records')))
+            has_sub_records = bool(daily_recs or weekly_recs or monthly_recs)
             if not has_sub_records:
                 # 3. Process periodic / monthly / quarterly / annual evaluations
                 # If evaluation period overlaps with requested period (e.g. October monthly, Q3 quarterly)

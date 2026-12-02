@@ -74,24 +74,6 @@ export const OvertimeODWApprovalModal: React.FC<OvertimeODWApprovalModalProps> =
     return 0.0;
   }, [selectedCount]);
 
-  const toggleDate = (dateStr: string) => {
-    if (data.status !== 'Pending') return;
-    setSelectedDateStrs((prev) =>
-      prev.includes(dateStr)
-        ? prev.filter((d) => d !== dateStr)
-        : [...prev, dateStr]
-    );
-  };
-
-  const toggleSelectAll = () => {
-    if (data.status !== 'Pending') return;
-    if (selectedDateStrs.length === (data.days || []).length) {
-      setSelectedDateStrs([]);
-    } else {
-      setSelectedDateStrs((data.days || []).map((d) => d.date));
-    }
-  };
-
   const formatDateLabel = (dateStr: string) => {
     try {
       return format(parseISO(dateStr), 'EEE, dd MMM yyyy');
@@ -160,44 +142,13 @@ export const OvertimeODWApprovalModal: React.FC<OvertimeODWApprovalModalProps> =
           </div>
         </div>
 
-        {/* 12-Hour Tier Rule Reference */}
-        <div className="bg-neutral-50 rounded-xl p-3 border border-neutral-200 text-xs">
-          <p className="font-bold text-neutral-700 mb-1.5 flex items-center gap-1.5">
-            <ClockIcon className="w-4 h-4 text-primary-600" />
-            Approved Overtime Compensation Tiers:
-          </p>
-          <div className="grid grid-cols-3 gap-2 text-[11px] text-center">
-            <div className={`p-2 rounded-lg border transition-all ${selectedCount === 3 || selectedCount === 4 ? 'bg-amber-100/90 border-amber-400 font-extrabold text-amber-950 shadow-xs' : 'bg-white border-neutral-200 text-neutral-600'}`}>
-              <div className="text-xs font-black">3 Days</div>
-              <div className="text-[10px] text-neutral-500 mt-0.5">= 1.0 Day Salary</div>
-            </div>
-            <div className={`p-2 rounded-lg border transition-all ${selectedCount === 5 ? 'bg-amber-100/90 border-amber-400 font-extrabold text-amber-950 shadow-xs' : 'bg-white border-neutral-200 text-neutral-600'}`}>
-              <div className="text-xs font-black">5 Days</div>
-              <div className="text-[10px] text-neutral-500 mt-0.5">= 1.5 Days Salary</div>
-            </div>
-            <div className={`p-2 rounded-lg border transition-all ${selectedCount >= 6 ? 'bg-amber-100/90 border-amber-400 font-extrabold text-amber-950 shadow-xs' : 'bg-white border-neutral-200 text-neutral-600'}`}>
-              <div className="text-xs font-black">6+ Days</div>
-              <div className="text-[10px] text-neutral-500 mt-0.5">= 2.0 Days Salary</div>
-            </div>
-          </div>
-        </div>
-
-        {/* Days Breakdown with CHECKBOXES (Manager can select / deselect) */}
+        {/* Verified 12-Hour Present Days */}
         <div>
           <div className="flex items-center justify-between mb-1.5">
             <label className="text-xs font-bold text-neutral-700 uppercase tracking-wider flex items-center gap-1.5">
               <CalendarDaysIcon className="w-4 h-4 text-primary-600" />
-              Verified 12-Hour Present Days ({selectedCount}/{data.days?.length || 0})
+              Verified 12-Hour Present Days ({data.days?.length || 0})
             </label>
-            {data.status === 'Pending' && (data.days?.length || 0) > 0 && (
-              <button
-                type="button"
-                onClick={toggleSelectAll}
-                className="text-xs font-bold text-primary-600 hover:text-primary-800 transition-colors cursor-pointer"
-              >
-                {selectedDateStrs.length === (data.days?.length || 0) ? 'Unselect All' : 'Select All'}
-              </button>
-            )}
           </div>
 
           {isLoadingDays ? (
@@ -211,56 +162,58 @@ export const OvertimeODWApprovalModal: React.FC<OvertimeODWApprovalModalProps> =
             </div>
           ) : (
             <div className="max-h-48 overflow-y-auto space-y-1.5 pr-1 border border-neutral-200 rounded-lg p-2 bg-neutral-50/50">
-              {data.days.map((item) => {
-                const isChecked = selectedDateStrs.includes(item.date);
-                return (
-                  <label
-                    key={item.date}
-                    onClick={() => toggleDate(item.date)}
-                    className={`flex items-center justify-between p-2 rounded-lg border text-xs cursor-pointer select-none transition-all ${
-                      isChecked
-                        ? 'bg-white border-primary-300 shadow-2xs'
-                        : 'bg-neutral-100/60 border-neutral-200 opacity-60 hover:opacity-90'
-                    }`}
-                  >
-                    <div className="flex items-center gap-2.5">
-                      <input
-                        type="checkbox"
-                        checked={isChecked}
-                        onChange={() => {}} // Handled by container label
-                        disabled={data.status !== 'Pending'}
-                        className="w-4 h-4 text-primary-600 rounded border-neutral-300 focus:ring-primary-500 cursor-pointer accent-primary-600"
-                      />
-                      <span className="font-bold text-neutral-800">{formatDateLabel(item.date)}</span>
-                      {item.check_in && item.check_out && (
-                        <span className="text-[11px] text-neutral-500">
-                          ({item.check_in} - {item.check_out})
-                        </span>
-                      )}
-                    </div>
-                    <span className={`px-2 py-0.5 rounded text-[11px] font-bold border ${
-                      isChecked
-                        ? 'bg-emerald-50 text-emerald-800 border-emerald-200'
-                        : 'bg-neutral-100 text-neutral-500 border-neutral-200'
-                    }`}>
-                      {item.total_hours} hrs • {item.status || 'Present'}
-                    </span>
-                  </label>
-                );
-              })}
+              {data.days.map((item) => (
+                <div
+                  key={item.date}
+                  className="flex items-center justify-between p-2 rounded-lg border text-xs bg-white border-primary-300 shadow-2xs"
+                >
+                  <div className="flex items-center gap-2.5">
+                    <span className="font-bold text-neutral-800">{formatDateLabel(item.date)}</span>
+                    {item.check_in && item.check_out && (
+                      <span className="text-[11px] text-neutral-500">
+                        ({item.check_in} - {item.check_out})
+                      </span>
+                    )}
+                  </div>
+                  <span className="px-2 py-0.5 rounded text-[11px] font-bold border bg-emerald-50 text-emerald-800 border-emerald-200">
+                    {item.total_hours} hrs • {item.status || 'Present'}
+                  </span>
+                </div>
+              ))}
             </div>
           )}
         </div>
 
         {/* Employee Note / Reason */}
-        <div className="bg-neutral-50 rounded-xl p-3 border border-neutral-200">
-          <label className="block text-[11px] font-bold text-neutral-600 uppercase tracking-wide mb-1">
-            Employee Claim Reason
-          </label>
-          <p className="text-xs text-neutral-800 leading-relaxed font-medium">
-            {data.reason || 'No claim reason provided.'}
-          </p>
-        </div>
+        {(() => {
+          const rawReason = data.reason || '';
+          const match = rawReason.match(/^([\s\S]*?)(?:\r?\n|\s)+Reason:\s*([\s\S]*)$/i);
+          const summaryText = match ? match[1].trim() : rawReason;
+          const employeeReasonText = match ? match[2].trim() : '';
+
+          return (
+            <div className="space-y-2.5">
+              <div className="bg-neutral-50 rounded-xl p-3 border border-neutral-200">
+                <label className="block text-[11px] font-bold text-neutral-600 uppercase tracking-wide mb-1">
+                  {employeeReasonText ? 'Claim Summary' : 'Employee Claim Reason'}
+                </label>
+                <p className="text-xs text-neutral-800 leading-relaxed font-medium">
+                  {summaryText || 'No claim reason provided.'}
+                </p>
+              </div>
+              {employeeReasonText && (
+                <div className="bg-neutral-50 rounded-xl p-3 border border-neutral-200">
+                  <label className="block text-[11px] font-bold text-neutral-600 uppercase tracking-wide mb-1">
+                    Reason
+                  </label>
+                  <p className="text-xs text-neutral-800 leading-relaxed font-medium whitespace-pre-wrap">
+                    {employeeReasonText}
+                  </p>
+                </div>
+              )}
+            </div>
+          );
+        })()}
 
         {/* Actions */}
         <div className="flex items-center justify-between pt-3 border-t border-neutral-100">

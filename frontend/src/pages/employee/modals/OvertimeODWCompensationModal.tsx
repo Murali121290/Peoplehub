@@ -60,6 +60,8 @@ export const OvertimeODWCompensationModal: React.FC<OvertimeODWCompensationModal
   }, [selectedCount]);
 
   const [customReason, setCustomReason] = useState<string>("");
+  const [employeeReason, setEmployeeReason] = useState<string>("");
+  const [reasonError, setReasonError] = useState<boolean>(false);
 
   const defaultReason = useMemo(() => {
     if (selectedCount >= 3) {
@@ -161,28 +163,6 @@ export const OvertimeODWCompensationModal: React.FC<OvertimeODWCompensationModal
           </div>
         </div>
 
-        {/* Policy Reference Box */}
-        <div className="bg-neutral-50 rounded-xl p-3 border border-neutral-200 text-xs">
-          <p className="font-bold text-neutral-700 mb-1.5 flex items-center gap-1.5">
-            <ClockIcon className="w-4 h-4 text-primary-600" />
-            Approved Overtime Compensation Tiers:
-          </p>
-          <div className="grid grid-cols-3 gap-2 text-[11px] text-center">
-            <div className={`p-2 rounded-lg border transition-all ${selectedCount === 3 || selectedCount === 4 ? 'bg-amber-100/90 border-amber-400 font-extrabold text-amber-950 shadow-xs' : 'bg-white border-neutral-200 text-neutral-600'}`}>
-              <div className="text-xs font-black">3 Days</div>
-              <div className="text-[10px] text-neutral-500 mt-0.5">= 1.0 Day Salary</div>
-            </div>
-            <div className={`p-2 rounded-lg border transition-all ${selectedCount === 5 ? 'bg-amber-100/90 border-amber-400 font-extrabold text-amber-950 shadow-xs' : 'bg-white border-neutral-200 text-neutral-600'}`}>
-              <div className="text-xs font-black">5 Days</div>
-              <div className="text-[10px] text-neutral-500 mt-0.5">= 1.5 Days Salary</div>
-            </div>
-            <div className={`p-2 rounded-lg border transition-all ${selectedCount >= 6 ? 'bg-amber-100/90 border-amber-400 font-extrabold text-amber-950 shadow-xs' : 'bg-white border-neutral-200 text-neutral-600'}`}>
-              <div className="text-xs font-black">6+ Days</div>
-              <div className="text-[10px] text-neutral-500 mt-0.5">= 2.0 Days Salary</div>
-            </div>
-          </div>
-        </div>
-
         {/* Qualifying Days with CHECKBOXES */}
         <div>
           <div className="flex items-center justify-between mb-1.5">
@@ -266,17 +246,44 @@ export const OvertimeODWCompensationModal: React.FC<OvertimeODWCompensationModal
 
         {/* Reason / Claim Justification */}
         {availableDays.length >= 3 && !alreadyRequested && (
-          <div>
-            <label className="block text-xs font-bold text-neutral-700 mb-1">
-              Claim Summary for Manager
-            </label>
-            <textarea
-              rows={2}
-              value={activeReason}
-              onChange={(e) => setCustomReason(e.target.value)}
-              disabled={alreadyRequested}
-              className="w-full text-xs px-3 py-2 border border-neutral-200 rounded-lg focus:outline-none focus:ring-2 focus:ring-primary-500 bg-white"
-            />
+          <div className="space-y-3">
+            <div>
+              <label className="block text-xs font-bold text-neutral-700 mb-1">
+                Claim Summary for Manager
+              </label>
+              <textarea
+                rows={2}
+                value={activeReason}
+                onChange={(e) => setCustomReason(e.target.value)}
+                disabled={alreadyRequested}
+                className="w-full text-xs px-3 py-2 border border-neutral-200 rounded-lg focus:outline-none focus:ring-2 focus:ring-primary-500 bg-white"
+              />
+            </div>
+            <div>
+              <label className="block text-xs font-bold text-neutral-700 mb-1">
+                Reason <span className="text-danger-500">*</span>
+              </label>
+              <textarea
+                rows={2}
+                value={employeeReason}
+                onChange={(e) => {
+                  setEmployeeReason(e.target.value);
+                  if (reasonError && e.target.value.trim()) setReasonError(false);
+                }}
+                placeholder="Enter reason for overtime compensation..."
+                required
+                className={`w-full text-xs px-3 py-2 border rounded-lg focus:outline-none focus:ring-2 bg-white ${
+                  reasonError && !employeeReason.trim()
+                    ? 'border-danger-500 focus:ring-danger-500'
+                    : 'border-neutral-200 focus:ring-primary-500'
+                }`}
+              />
+              {reasonError && !employeeReason.trim() && (
+                <p className="text-[11px] text-danger-600 mt-1 font-medium">
+                  Please enter a reason before submitting.
+                </p>
+              )}
+            </div>
           </div>
         )}
 
@@ -307,8 +314,15 @@ export const OvertimeODWCompensationModal: React.FC<OvertimeODWCompensationModal
               type="button"
               variant="primary"
               size="sm"
-              onClick={() => onSubmit(activeReason, dynamicCompDays, selectedDateStrs)}
-              disabled={isLoading || dynamicCompDays <= 0}
+              onClick={() => {
+                if (!employeeReason.trim()) {
+                  setReasonError(true);
+                  return;
+                }
+                const combinedReason = `${activeReason}\nReason: ${employeeReason.trim()}`;
+                onSubmit(combinedReason, dynamicCompDays, selectedDateStrs);
+              }}
+              disabled={isLoading || dynamicCompDays <= 0 || !employeeReason.trim()}
               loading={isLoading}
               icon={CheckCircleIcon}
               className="bg-primary-600 hover:bg-primary-700 text-white font-bold"
