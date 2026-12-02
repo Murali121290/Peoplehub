@@ -1960,7 +1960,8 @@ const ManagerDashboardPage = () => {
                               <div style={{ position: "relative", flexShrink: 0 }}>
                                 {member.profile_image ? (
                                   <img
-                                    src={getProfileImageUrl(member.profile_image, member.employee_id || member.id)}
+                                    // Use strictly company employee_id (no member.id fallback) for /employees/image/:id.
+                                    src={getProfileImageUrl(member.profile_image, member.employee_id)}
                                     alt={member.name}
                                     style={{
                                       width: "52px",
@@ -2541,7 +2542,8 @@ const ManagerDashboardPage = () => {
                                 <div style={{ display: "flex", alignItems: "center", gap: "10px" }}>
                                   {member.profile_image ? (
                                     <img
-                                      src={getProfileImageUrl(member.profile_image, member.employee_id || member.id)}
+                                      // Use strictly company employee_id (no member.id fallback) for /employees/image/:id.
+                                      src={getProfileImageUrl(member.profile_image, member.employee_id)}
                                       alt={member.name}
                                       style={{ width: "36px", height: "36px", borderRadius: "10px", objectFit: "cover" }}
                                     />
@@ -2932,7 +2934,8 @@ const ManagerDashboardPage = () => {
               <div style={{ display: "flex", alignItems: "center", gap: "14px" }}>
                 {historyModalUser.profile_image ? (
                   <img
-                    src={getProfileImageUrl(historyModalUser.profile_image, historyModalUser.employee_id || historyModalUser.id)}
+                    // Use strictly company employee_id (no historyModalUser.id fallback) for /employees/image/:id.
+                    src={getProfileImageUrl(historyModalUser.profile_image, historyModalUser.employee_id)}
                     alt={historyModalUser.name}
                     style={{ width: "48px", height: "48px", borderRadius: "14px", objectFit: "cover" }}
                   />

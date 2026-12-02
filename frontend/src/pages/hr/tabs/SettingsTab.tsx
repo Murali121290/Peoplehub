@@ -198,8 +198,9 @@ const SettingsTab: React.FC<SettingsTabProps> = ({ employees = [] }) => {
     });
 
     if (selectedEmpId) {
-      const selectedEmp = sorted.find(emp => String(emp.id) === String(selectedEmpId));
-      if (selectedEmp && !matched.some(emp => String(emp.id) === String(selectedEmpId))) {
+      // Match strictly by company employee_id (same identifier sent to /leaves/balances/:employee_id).
+      const selectedEmp = sorted.find(emp => String(emp.employee_id || "") === String(selectedEmpId));
+      if (selectedEmp && !matched.some(emp => String(emp.employee_id || "") === String(selectedEmpId))) {
         matched.push(selectedEmp);
       }
     }
@@ -326,7 +327,8 @@ const SettingsTab: React.FC<SettingsTabProps> = ({ employees = [] }) => {
               >
                 <option value="">-- Choose Employee --</option>
                 {filteredEmployees.map((emp) => (
-                  <option key={emp.id} value={emp.id}>
+                  // Use strictly company employee_id (no emp.id fallback) so /leaves/balances/:id cannot collide across employees.
+                  <option key={emp.id} value={emp.employee_id || ""} disabled={!emp.employee_id}>
                     {emp.first_name} {emp.last_name} ({emp.employee_id}) - {emp.designation || "No Designation"}
                   </option>
                 ))}

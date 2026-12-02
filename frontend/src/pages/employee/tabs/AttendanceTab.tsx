@@ -267,7 +267,8 @@ const AttendanceTab: React.FC<AttendanceTabProps> = ({ attendanceData: initialAt
     try {
       const userStr = localStorage.getItem("user");
       const userObj = userStr ? JSON.parse(userStr) : {};
-      const empId = currentEmployee?.employee_id || currentEmployee?.id || localStorage.getItem("employee_id");
+      // Use strictly company employee_id (no currentEmployee?.id fallback) to avoid colliding with another person's employee_id.
+      const empId = currentEmployee?.employee_id || localStorage.getItem("employee_id");
       const empName = currentEmployee
         ? `${currentEmployee.first_name} ${currentEmployee.last_name}`
         : userObj.name || "Employee";
@@ -495,6 +496,7 @@ const AttendanceTab: React.FC<AttendanceTabProps> = ({ attendanceData: initialAt
   }, [selectedMonth, selectedYear, userId]);
 
   useEffect(() => {
+        // Always pass company employee_id (not employees.id) so backend lookups don't collide with another user's user_id/employee_id.
     const targetEmpId = currentEmployee?.employee_id || loggedInEmployeeDbId;
     if (!resolvingCell || !targetEmpId) return;
     const fetchBalances = async () => {
@@ -523,6 +525,7 @@ const AttendanceTab: React.FC<AttendanceTabProps> = ({ attendanceData: initialAt
 
 
   const submitResolveAbsent = async (action: string) => {
+        // Always pass company employee_id (not employees.id) so backend lookups don't collide with another user's user_id/employee_id.
     const targetEmpId = currentEmployee?.employee_id || loggedInEmployeeDbId;
     if (!resolvingCell || !targetEmpId) return;
 
@@ -566,6 +569,7 @@ const AttendanceTab: React.FC<AttendanceTabProps> = ({ attendanceData: initialAt
   };
 
   const submitResolveWeekend = async () => {
+        // Always pass company employee_id (not employees.id) so backend lookups don't collide with another user's user_id/employee_id.
     const targetEmpId = currentEmployee?.employee_id || loggedInEmployeeDbId;
     if (!resolvingWeekendCell || !targetEmpId) return;
 
@@ -620,6 +624,7 @@ const AttendanceTab: React.FC<AttendanceTabProps> = ({ attendanceData: initialAt
   };
 
   const submitRegularizationRequest = async () => {
+        // Always pass company employee_id (not employees.id) so backend lookups don't collide with another user's user_id/employee_id.
     const targetEmpId = currentEmployee?.employee_id || loggedInEmployeeDbId;
     if (!regularizingCell || !targetEmpId) return;
 
@@ -676,6 +681,7 @@ const AttendanceTab: React.FC<AttendanceTabProps> = ({ attendanceData: initialAt
 
 
   const submitPermissionRequest = async () => {
+        // Always pass company employee_id (not employees.id) so backend lookups don't collide with another user's user_id/employee_id.
     const targetEmpId = currentEmployee?.employee_id || loggedInEmployeeDbId;
     if (!resolvingPermissionCell || !targetEmpId) return;
 

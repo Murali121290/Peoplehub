@@ -1367,14 +1367,15 @@ if (isHalfDayLeave(leave.total_days)) return false;
       const isApprovedLeaveDay = (dateStr: string): boolean => {
         if (!leaveRequests.length) return false;
         const dateObj = new Date(dateStr);
-        const empIdStr = String(currentEmployee?.id || '');
+        // LeaveRequest.employee_id stores company employee_id only; never compare against employees.id (can collide with another person's employee_id).
         const empCodeStr = String(currentEmployee?.employee_id || '');
+        if (!empCodeStr) return false;
         return leaveRequests.some((leave: any) => {
           if (leave.status !== 'Approved') return false;
           if (leave.request_type !== 'Leave') return false;
           if (isHalfDayLeave(leave.total_days)) return false;
           const leaveEmpId = String(leave.employee_id || '');
-          if (leaveEmpId !== empIdStr && leaveEmpId !== empCodeStr) return false;
+          if (leaveEmpId !== empCodeStr) return false;
           if (!leave.from_date || !leave.to_date) return false;
           const from = new Date(leave.from_date);
           const to = new Date(leave.to_date);

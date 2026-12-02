@@ -155,9 +155,10 @@ def get_payroll_status(employee_id):
                 "message": f"Payroll has not been generated for {month_label}. Please contact the HR department."
             }), 404
 
-        # Check PaymentDetails first
+        # PaymentDetails.employee_id stores the string company employee_id (e.g. "28"),
+        # not the integer employees.id primary key passed in the route URL.
         pay_rec = PaymentDetails.query.filter_by(
-            employee_id=employee_id,
+            employee_id=employee.employee_id,
             payroll_month=month,
             payroll_year=year
         ).first()

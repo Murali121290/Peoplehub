@@ -481,7 +481,8 @@ const AttendanceSummaryModal: React.FC<AttendanceSummaryModalProps> = ({
                         <td className="py-3.5 px-4 border-r border-neutral-100">
                           <div className="flex items-center gap-2.5">
                             <img
-                              src={getProfileImageUrl(emp.profile_image, emp.employee_id || emp.id)}
+                              // reporting-employees sets emp.employee_id to DB PK and emp.employee_code to company badge ID.
+                              src={getProfileImageUrl(emp.profile_image, emp.employee_code)}
                               alt={emp.employee_name}
                               className="w-8 h-8 rounded-full object-cover border border-neutral-200 shadow-sm bg-neutral-50"
                             />
@@ -696,7 +697,8 @@ const AttendanceSummaryModal: React.FC<AttendanceSummaryModalProps> = ({
                           <td className="py-3.5 px-4 border-r border-neutral-100">
                             <div className="flex items-center gap-3">
                               <img
-                                src={getProfileImageUrl(emp.profile_image, emp.employee_id || emp.id)}
+                                // reporting-employees sets emp.employee_id to DB PK and emp.employee_code to company badge ID.
+                                src={getProfileImageUrl(emp.profile_image, emp.employee_code)}
                                 alt={emp.employee_name}
                                 className="w-9 h-9 rounded-full object-cover border border-neutral-200 shadow-xs"
                                 onError={(e) => {
