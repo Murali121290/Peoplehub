@@ -163,6 +163,9 @@ def get_employee_details(user_id):
                 "reporting_manager":
                 employee.reporting_manager,
 
+                "reporting_manager_id":
+                getattr(employee, "reporting_manager_id", None),
+
                 "shift":
                 employee.shift_timing,
 

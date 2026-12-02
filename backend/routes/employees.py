@@ -262,6 +262,7 @@ def create_employee():
             profile_image=image_data,
 
             reporting_manager=data.get("reporting_manager"),
+            reporting_manager_id=(data.get("reporting_manager_id") or "").strip() or None,
 
             joining_date=joining_date,
             shift_timing=data.get("shift_timing"),
@@ -347,13 +348,16 @@ def get_employees():
 
     employees = [e for e in get_all_employees_cached(force=fresh) if (e.status or "").lower() != "inactive"]
 
-    # Build a fast lookup map of manager full name -> employee_id from active employees
+    # Build a fast lookup map of unique manager full name -> employee_id from active employees
     manager_id_map = {}
     for e in employees:
         if e.employee_id:
             full_name = f"{e.first_name or ''} {e.last_name or ''}".strip().lower()
             if full_name:
-                manager_id_map[full_name] = str(e.employee_id)
+                if full_name in manager_id_map:
+                    manager_id_map[full_name] = None  # Ambiguous duplicate name
+                else:
+                    manager_id_map[full_name] = str(e.employee_id)
 
     today = date.today()
     user_ids = [e.user_id for e in employees if e.user_id]
@@ -399,8 +403,12 @@ def get_employees():
         role_id = user.role_id if user else None
         team_id = emp.team_id or (user.team_id if user else None)
 
-        mgr_name_clean = (emp.reporting_manager or "").strip().lower()
-        resolved_mgr_id = manager_id_map.get(mgr_name_clean, "")
+        explicit_mgr_id = (getattr(emp, "reporting_manager_id", None) or "").strip()
+        if explicit_mgr_id:
+            resolved_mgr_id = explicit_mgr_id
+        else:
+            mgr_name_clean = (emp.reporting_manager or "").strip().lower()
+            resolved_mgr_id = manager_id_map.get(mgr_name_clean) or ""
 
         if emp.joining_date and today < emp.joining_date:
             status = "Not Joined"
@@ -567,6 +575,7 @@ def get_employee(employee_id):
     ),
 
     "reporting_manager": employee.reporting_manager,
+    "reporting_manager_id": getattr(employee, "reporting_manager_id", None),
 
     "salary": employee.salary,
 
@@ -824,8 +833,11 @@ def update_employee_profile(employee_id):
         if data.get("role") and is_hr_or_admin:
             employee.designation = data.get("role")
 
-        if data.get("reporting_manager") and is_hr_or_admin:
+        if data.get("reporting_manager") is not None and is_hr_or_admin:
             employee.reporting_manager = data.get("reporting_manager")
+
+        if "reporting_manager_id" in data and is_hr_or_admin:
+            employee.reporting_manager_id = (data.get("reporting_manager_id") or "").strip() or None
 
         if data.get("status") and is_hr_or_admin:
             employee.status = data.get("status")
@@ -1464,6 +1476,7 @@ def get_my_team(user_id):
             "designation": employee.designation or "Employee",
             "salary": employee.salary,
             "reporting_manager": employee.reporting_manager,
+    "reporting_manager_id": getattr(employee, "reporting_manager_id", None),
             "status": employee.status,
             "sick_leave": employee.sick_leave,
             "casual_leave": employee.casual_leave,
@@ -1491,21 +1504,42 @@ def is_manager_match(e_mgr, manager_name):
     return False
 
 
-def get_all_reporting_employees_recursive(manager_name, all_employees, visited=None):
+def get_all_reporting_employees_recursive(manager_name, all_employees, visited=None, manager_emp_id=None):
     if visited is None:
         visited = set()
+    if manager_emp_id is None and manager_name:
+        mgr_clean = " ".join(str(manager_name).strip().lower().split())
+        matches = [
+            e for e in all_employees
+            if " ".join(f"{e.first_name or ''} {e.last_name or ''}".strip().lower().split()) == mgr_clean
+            and e.employee_id
+        ]
+        if len(matches) == 1:
+            manager_emp_id = str(matches[0].employee_id).strip()
+
     reports = []
     for emp in all_employees:
         if emp.id in visited:
             continue
-        if is_manager_match(emp.reporting_manager, manager_name):
+        emp_mgr_id = (getattr(emp, "reporting_manager_id", None) or "").strip()
+        if emp_mgr_id and manager_emp_id:
+            matched = emp_mgr_id.lower() == str(manager_emp_id).strip().lower()
+        else:
+            matched = is_manager_match(emp.reporting_manager, manager_name)
+
+        if matched:
             visited.add(emp.id)
             reports.append(emp)
-            
+
     recursive_reports = list(reports)
     for r in reports:
         r_name = f"{r.first_name} {r.last_name}"
-        sub = get_all_reporting_employees_recursive(r_name, all_employees, visited)
+        sub = get_all_reporting_employees_recursive(
+            r_name,
+            all_employees,
+            visited,
+            manager_emp_id=str(r.employee_id).strip() if r.employee_id else None,
+        )
         recursive_reports.extend(sub)
     return recursive_reports
 

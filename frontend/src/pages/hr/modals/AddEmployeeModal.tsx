@@ -283,29 +283,69 @@ const AddEmployeeModal: React.FC<AddEmployeeModalProps> = ({
           </FormField>
 
           <FormField label={getLabel("reporting_manager", "REPORTING MANAGER")}>
-            <Select
-              id="select-manager"
-              value={newEmp.reporting_manager}
-              onChange={(value) => {
-                setNewEmp({ ...newEmp, reporting_manager: value });
-                clearError("reporting_manager");
-              }}
-              placeholder="Select Manager"
-              options={(employees || [])
-                .filter(
-                  (emp) =>
-                    emp.access_level?.toLowerCase() === "manager" ||
-                    emp.access_level?.toLowerCase() === "team_lead" ||
-                    emp.access_level?.toLowerCase() === "service_manager" ||
-                    emp.access_level?.toLowerCase() === "hr" ||
-                    emp.access_level?.toLowerCase() === "admin"
-                )
-                .map((emp) => ({
-                  label: `${emp.first_name || ""} ${emp.last_name || ""}`.trim(),
-                  value: `${emp.first_name || ""} ${emp.last_name || ""}`.trim(),
-                }))}
-              className={fieldErrors["reporting_manager"] ? "border-danger-500" : ""}
-            />
+            {(() => {
+              const managerEmps = (employees || []).filter(
+                (emp) =>
+                  emp.access_level?.toLowerCase() === "manager" ||
+                  emp.access_level?.toLowerCase() === "team_lead" ||
+                  emp.access_level?.toLowerCase() === "service_manager" ||
+                  emp.access_level?.toLowerCase() === "hr" ||
+                  emp.access_level?.toLowerCase() === "admin"
+              );
+              const managerOptions = managerEmps.map((emp) => {
+                const fullName = `${emp.first_name || ""} ${emp.last_name || ""}`.trim();
+                const empId = emp.employee_id ? String(emp.employee_id).trim() : "";
+                return {
+                  label: empId ? `${fullName} (${empId})` : fullName,
+                  value: empId || fullName,
+                  fullName,
+                  empId,
+                };
+              });
+
+              const selectedMgrId = (newEmp.reporting_manager_id || "").trim();
+              const resolvedValue = (() => {
+                if (selectedMgrId) return selectedMgrId;
+                const legacyName = (newEmp.reporting_manager || "").trim().toLowerCase();
+                if (!legacyName) return "";
+                const matchingByName = managerOptions.filter(
+                  (opt) => opt.fullName.toLowerCase() === legacyName
+                );
+                if (matchingByName.length === 1) return matchingByName[0].value;
+                return newEmp.reporting_manager || "";
+              })();
+
+              const hasValueInOptions =
+                !resolvedValue || managerOptions.some((opt) => opt.value === resolvedValue);
+              const selectOptions = hasValueInOptions
+                ? managerOptions
+                : [
+                    {
+                      label: `${newEmp.reporting_manager} (Select specific ID)`,
+                      value: resolvedValue,
+                    },
+                    ...managerOptions,
+                  ];
+
+              return (
+                <Select
+                  id="select-manager"
+                  value={resolvedValue}
+                  onChange={(value) => {
+                    const matched = managerOptions.find((opt) => opt.value === value);
+                    setNewEmp({
+                      ...newEmp,
+                      reporting_manager: matched ? matched.fullName : value,
+                      reporting_manager_id: matched ? matched.empId : "",
+                    });
+                    clearError("reporting_manager");
+                  }}
+                  placeholder="Select Manager"
+                  options={selectOptions}
+                  className={fieldErrors["reporting_manager"] ? "border-danger-500" : ""}
+                />
+              );
+            })()}
             <FieldError fieldKey="reporting_manager" />
           </FormField>
 

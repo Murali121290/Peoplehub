@@ -11,6 +11,7 @@ import { formatDateStr } from "../../utils/date";
 import { generateFinancialYears, generateCyclesForYear, getCurrentCycleValue } from "../../utils/cycle";
 import { OvertimeODWApprovalModal, OvertimeDetailData } from "./modals/OvertimeODWApprovalModal";
 import { getEmployees } from "../../services/employeesCache";
+import { checkManagerMatch, getRecursiveReportingIdentifiers, isRequestUnderManager } from "../../utils/reportingUtils";
 
 const BASE_URL = `${API_URL}/api`;
 
@@ -231,60 +232,11 @@ const ShiftApprovalPage: React.FC<ShiftApprovalPageProps> = ({ isOdwOnly = false
     fetchEmployees();
   }, []);
 
-  const checkManagerMatch = (reportingManager: string | null | undefined, managerFullName: string | null | undefined) => {
-    if (!reportingManager || !managerFullName) return false;
-    const repManagerClean = reportingManager.replace(/\s+/g, " ").trim().toLowerCase();
-    const managerName = managerFullName.replace(/\s+/g, " ").trim().toLowerCase();
-
-    if (repManagerClean === managerName) return true;
-
-    const repManagerParts = repManagerClean.split(/\s+/);
-    const loggedManagerParts = managerName.split(/\s+/);
-
-    if (repManagerParts.length === 1 && loggedManagerParts.length > 0) {
-      if (loggedManagerParts[0] === repManagerParts[0]) return true;
-    }
-
-    if (loggedManagerParts.length === 1 && repManagerParts.length > 0) {
-      if (repManagerParts[0] === loggedManagerParts[0]) return true;
-    }
-
-    return false;
-  };
-
-  const getRecursiveReportingIdentifiers = (managerFullName: string, employeesList: any[]) => {
-    const allowed = new Set<string>();
-    if (!managerFullName || !employeesList.length) return allowed;
-
-    const queue: string[] = [managerFullName];
-    const visitedManagers = new Set<string>([managerFullName.trim().toLowerCase()]);
-
-    while (queue.length > 0) {
-      const currentMgr = queue.shift()!;
-      for (const emp of employeesList) {
-        if (checkManagerMatch(emp.reporting_manager, currentMgr)) {
-          const empFullName = `${emp.first_name || ""} ${emp.last_name || ""}`.trim() || emp.name || "";
-
-          if (emp.employee_id) allowed.add(String(emp.employee_id).toLowerCase());
-          if (empFullName) allowed.add(empFullName.toLowerCase());
-
-          const empFullNameClean = empFullName.toLowerCase();
-          if (empFullNameClean && !visitedManagers.has(empFullNameClean)) {
-            visitedManagers.add(empFullNameClean);
-            queue.push(empFullName);
-          }
-        }
-      }
-    }
-
-    return allowed;
-  };
-
   const userFullName = user?.full_name || `${(user as any)?.first_name || ""} ${(user as any)?.last_name || ""}`.trim();
   const reportingIdentifiers = useMemo(() => {
     if (!userFullName || user?.access_level?.toLowerCase() === "admin") return new Set<string>();
-    return getRecursiveReportingIdentifiers(userFullName, teamEmployees);
-  }, [userFullName, user?.access_level, teamEmployees]);
+    return getRecursiveReportingIdentifiers(userFullName, teamEmployees, user?.employee_id);
+  }, [userFullName, user?.employee_id, user?.access_level, teamEmployees]);
 
   const safeManagerShiftRequests = shiftRequests.filter((req: any) => {
     const reqType = (req.request_type || "").trim().toLowerCase();
@@ -294,15 +246,15 @@ const ShiftApprovalPage: React.FC<ShiftApprovalPageProps> = ({ isOdwOnly = false
       if (reqType === "one day wages" || reqType === "odw" || reqType === "wfh") return false;
     }
 
-    const isDirectManager = checkManagerMatch(req.reporting_manager, userFullName);
-    const isRecursiveReport = (
-      (req.employee_id && reportingIdentifiers.has(String(req.employee_id).toLowerCase())) ||
-      (req.employee_name && reportingIdentifiers.has(String(req.employee_name).trim().toLowerCase())) ||
-      (req.reporting_manager && reportingIdentifiers.has(String(req.reporting_manager).trim().toLowerCase()))
-    );
     const isAdmin = user?.access_level?.toLowerCase() === "admin" || user?.access_level?.toLowerCase() === "hr";
-
-    const isManager = isDirectManager || isRecursiveReport || isAdmin;
+    const isManager =
+      isAdmin ||
+      isRequestUnderManager(
+        req,
+        { full_name: userFullName, employee_id: user?.employee_id },
+        reportingIdentifiers,
+        teamEmployees
+      );
     if (!isManager) return false;
 
     if (statusFilter !== "All" && req.status !== statusFilter) return false;

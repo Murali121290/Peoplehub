@@ -86,6 +86,7 @@ def init_db(app=None):
     try:
         with engine.connect() as conn:
             conn.execute(text("ALTER TABLE employees ADD COLUMN IF NOT EXISTS is_active BOOLEAN DEFAULT TRUE"))
+            conn.execute(text("ALTER TABLE employees ADD COLUMN IF NOT EXISTS reporting_manager_id VARCHAR(50)"))
             conn.execute(text("ALTER TABLE employees ADD COLUMN IF NOT EXISTS deactivation_reason TEXT"))
             conn.execute(text("ALTER TABLE employees ADD COLUMN IF NOT EXISTS last_working_date DATE"))
             conn.execute(text("ALTER TABLE attendance ADD COLUMN IF NOT EXISTS regularization_check_in TIMESTAMP"))
