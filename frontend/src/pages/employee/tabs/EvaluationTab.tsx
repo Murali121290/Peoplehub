@@ -965,6 +965,8 @@ export const EvaluationTab: React.FC = () => {
   const [dbApprovedLeaves, setDbApprovedLeaves] = useState<any[]>([]);
   const [dbHolidays, setDbHolidays] = useState<any[]>([]);
   const [dbAttendanceByUserId, setDbAttendanceByUserId] = useState<Record<string, any[]>>({});
+  const [monthlyExcelRankings, setMonthlyExcelRankings] =
+  useState<Record<string, any>>({});
 
   const currentYear = new Date().getFullYear();
   const currentMonth = new Date().getMonth() + 1;
@@ -7271,7 +7273,14 @@ export const EvaluationTab: React.FC = () => {
           const hasCardInOut =
             Boolean(cardIn && cardIn !== '-' && cardIn !== '—') &&
             Boolean(cardOut && cardOut !== '-' && cardOut !== '—');
-          hasWorkedOnDay = hasWebInOut || hasCardInOut;
+          // Approved ODW (One Day Wages) day with recorded attendance counts as a worked day
+          const regIn = attRec.regularization_check_in;
+          const hasAnyCheckIn =
+            Boolean(webIn && webIn !== '-' && webIn !== '—') ||
+            Boolean(cardIn && cardIn !== '-' && cardIn !== '—') ||
+            Boolean(regIn && regIn !== '-' && regIn !== '—');
+          const isApprovedOdw = attRec.is_one_day_wages === true || attRec.wages_status === 'Approved';
+          hasWorkedOnDay = hasWebInOut || hasCardInOut || (isApprovedOdw && hasAnyCheckIn);
         }
       } catch (_) { }
     }
@@ -8844,6 +8853,86 @@ export const EvaluationTab: React.FC = () => {
 
     return { employeeCode, employeeName, teamName, departmentName, designation, empInDb, profileImage };
   };
+
+  // Attendance history is served per payroll cycle (25th -> 24th). The initial load only covers the
+  // current cycle, so milestone dates from earlier cycles had no attendance record and every worked
+  // week-off/holiday (e.g. approved ODW days) fell back to a locked "Week Off". Load the cycles that
+  // cover the selected daily milestone's month, for the employee being viewed or reviewed.
+  const loadedAttendanceCyclesRef = useRef<Set<string>>(new Set());
+  useEffect(() => {
+    const todayStr = getLocalTodayDateString();
+    const getCycleStart = (dateStr: string) => {
+      const [y, m, d] = dateStr.split('-').map(Number);
+      const start = d >= 25 ? new Date(y, m - 1, 25) : new Date(y, m - 2, 25);
+      return getLocalTodayDateString(start);
+    };
+
+    const targets: { resp: EvaluationResponse; dayIndex: number; empCode: string }[] = [];
+    if (activeEmpResponse) {
+      targets.push({
+        resp: activeEmpResponse,
+        dayIndex: activeYearlyDailyIndex,
+        empCode: String(currentDbUser?.employee_id || rawUserCode || user?.employee_id || '').trim()
+      });
+    }
+    if (selectedMgrResponse) {
+      targets.push({
+        resp: selectedMgrResponse,
+        dayIndex: activeMgrYearlyDailyIndex,
+        empCode: String(getEmployeeDisplayInfo(selectedMgrResponse).employeeCode || '').trim()
+      });
+    }
+
+    targets.forEach(({ resp, dayIndex, empCode }) => {
+      const dailyRecords = getResponseDailyRecords(resp);
+      const activeDate = dailyRecords.find(d => d.dayIndex === dayIndex)?.date;
+      if (!activeDate || !empCode) return;
+
+      const cleanCode = empCode.toLowerCase().replace(/^emp-?/i, '');
+      const matchedEmp = (dbEmployees || []).find((e: any) =>
+        String(e.employee_id || '').trim().toLowerCase().replace(/^emp-?/i, '') === cleanCode
+      );
+      const isSelf = cleanCode === String(currentDbUser?.employee_id || rawUserCode || user?.employee_id || '')
+        .trim().toLowerCase().replace(/^emp-?/i, '');
+      const uid = String(matchedEmp?.user_id || (isSelf ? (user?.id || '') : '') || '').trim();
+      const requestId = uid || empCode;
+
+      // Every past date in the milestone's month (the day picker shows a whole month at once)
+      const monthKey = activeDate.slice(0, 7);
+      const cycleStarts = new Set<string>();
+      dailyRecords.forEach(d => {
+        if (d.date && d.date.slice(0, 7) === monthKey && d.date <= todayStr) cycleStarts.add(getCycleStart(d.date));
+      });
+
+      cycleStarts.forEach(cycleStart => {
+        const cacheKey = `${requestId}|${cycleStart}`;
+        if (loadedAttendanceCyclesRef.current.has(cacheKey)) return;
+        loadedAttendanceCyclesRef.current.add(cacheKey);
+
+        apiService.get(`/attendance/history/${requestId}`, { params: { start_date: cycleStart } })
+          .then(res => {
+            const rows: any[] = Array.isArray(res?.data) ? res.data : [];
+            if (rows.length === 0) return;
+            const rowDate = (a: any) => String(a.date || a.attendance_date || '').split('T')[0];
+            const merge = (existing: any[] = []) => {
+              const byDate = new Map<string, any>();
+              existing.forEach(a => byDate.set(rowDate(a), a));
+              rows.forEach(a => byDate.set(rowDate(a), a));
+              return Array.from(byDate.values());
+            };
+            setDbAttendanceByUserId(prev => {
+              const next = { ...prev };
+              const merged = merge(prev[uid] || prev[empCode]);
+              if (uid) next[uid] = merged;
+              next[empCode] = merged;
+              return next;
+            });
+          })
+          .catch(() => { loadedAttendanceCyclesRef.current.delete(cacheKey); });
+      });
+    });
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [activeEmpResponse?.id, selectedMgrResponse?.id, activeYearlyDailyIndex, activeMgrYearlyDailyIndex, dbEmployees]);
 
   // Helper to extract clean reporting manager name for any evaluation response
   const getResponseReportingManager = (r: EvaluationResponse): string => {
@@ -11566,142 +11655,166 @@ export const EvaluationTab: React.FC = () => {
     return [...weekCols, monthSummaryCol];
   }, [activeScopedResponsesForCards, topPerformersYear, topPerformersMonth, reportFilterDept, reportFilterTeam, mgrSearchQuery]);
 
-  // Top Performers — Monthly multi-column data (All 12 Months of the Financial Year: Apr - Mar)
-  const topPerformersMonthlyColumns = useMemo(() => {
-    const startYear = topPerformersFiscalYear;
-    const endYear = topPerformersFiscalYear + 1;
-    const startYearShort = String(startYear).slice(-2);
-    const endYearShort = String(endYear).slice(-2);
+useEffect(() => {
+  let cancelled = false;
 
-    return FISCAL_MONTHS.map(fMonth => {
-      const calYear = fMonth.calendarMonth >= 4 ? startYear : endYear;
-      const yrShort = fMonth.calendarMonth >= 4 ? startYearShort : endYearShort;
-      const monthLabel = `${fMonth.shortName}'${yrShort}`;
-      const mIdx = fMonth.calendarMonth - 1;
-      const mStart = new Date(calYear, mIdx, 1, 0, 0, 0, 0);
-      const mEnd = new Date(calYear, mIdx + 1, 0, 23, 59, 59, 999);
+  const loadMonthlyExcelRankings = async () => {
+    try {
+      const token = localStorage.getItem("token");
+      const startYear = topPerformersFiscalYear;
 
-      const monthScopedItems: any[] = [];
-      activeScopedResponsesForCards.forEach(r => {
-        const cadence = getResponseCadence(r);
-        const isYearly = isYearlyResponse(r);
+      const results = await Promise.all(
+        FISCAL_MONTHS.map(async (fMonth) => {
+          const year =
+            fMonth.calendarMonth >= 4 ? startYear : startYear + 1;
 
-        // Quarterly evaluations belong in the Quarterly view, not in individual months
-        if (cadence === 'quarterly') {
-          return;
-        }
+          const params = new URLSearchParams({
+            period_type: "monthly",
+            year: String(year),
+            month: String(fMonth.calendarMonth),
+            team: "all",
+            manager: "all",
+            format: "json"
+          });
 
-        if (isYearly) {
-          const rec = (r.monthly_records || []).find(m =>
-            m.monthIndex === fMonth.monthIndex ||
-            (m.calendarMonth === fMonth.calendarMonth && (m.calendarYear === calYear || !m.calendarYear))
+          const response = await fetch(
+            `${API_URL}/api/performance/evaluation/rankings-export?${params}`,
+            {
+              headers: token
+                ? { Authorization: `Bearer ${token}` }
+                : {}
+            }
           );
-          if (rec && (rec.status === 'manager_approved' || (rec.status as any) === 'approved') && rec.managerScore != null && Number(rec.managerScore) > 0) {
-            monthScopedItems.push({
-              ...r,
-              managerScore: Number(rec.managerScore)
-            });
-            return;
+
+          if (!response.ok) {
+            throw new Error(`Monthly report failed: ${year}-${fMonth.calendarMonth}`);
           }
 
-          // Check daily_records in this month
-          if (Array.isArray((r as any).daily_records) && (r as any).daily_records.length > 0) {
-            const approvedDays = (r as any).daily_records.filter((d: any) => {
-              if (!d?.date) return false;
-              const dDate = new Date(d.date);
-              return !isNaN(dDate.getTime()) && dDate >= mStart && dDate <= mEnd && (d.status === 'manager_approved' || d.status === 'approved' || (d.managerScore != null && Number(d.managerScore) > 0));
-            });
-            if (approvedDays.length > 0) {
-              const scores = approvedDays.map((d: any) => Number(d.managerScore || d.earnedScore || d.employeeScore || 0)).filter((s: number) => s > 0);
-              if (scores.length > 0) {
-                const avg = scores.reduce((a: number, b: number) => a + b, 0) / scores.length;
-                monthScopedItems.push({ ...r, managerScore: avg });
-                return;
-              }
-            }
+          const data = await response.json();
+
+          if (!data.success) {
+            throw new Error(data.error || "Unable to load monthly rankings");
           }
 
-          // Check weekly_records in this month (day-weighted across month boundaries matching Excel)
-          if (Array.isArray((r as any).weekly_records) && (r as any).weekly_records.length > 0) {
-            const approvedWeeks = (r as any).weekly_records.filter((w: any) => {
-              if (!w.startDate || !w.endDate) return false;
-              const ws = new Date(w.startDate);
-              const we = new Date(w.endDate);
-              if (isNaN(ws.getTime()) || isNaN(we.getTime())) return false;
-              const overlaps = (ws <= mEnd && we >= mStart);
-              return overlaps && (w.status === 'manager_approved' || w.status === 'approved' || (w.managerScore != null && Number(w.managerScore) > 0));
-            });
-            if (approvedWeeks.length > 0) {
-              const dailyScoresInMonth: number[] = [];
-              approvedWeeks.forEach((w: any) => {
-                const score = Number(w.managerScore || w.earnedScore || w.employeeScore || 0);
-                if (score <= 0) return;
-                const ws = new Date(w.startDate);
-                const we = new Date(w.endDate);
-                let cur = new Date(ws);
-                while (cur <= we) {
-                  if (cur >= mStart && cur <= mEnd) {
-                    dailyScoresInMonth.push(score);
-                  }
-                  cur.setDate(cur.getDate() + 1);
-                }
-              });
-              if (dailyScoresInMonth.length > 0) {
-                const avg = dailyScoresInMonth.reduce((a: number, b: number) => a + b, 0) / dailyScoresInMonth.length;
-                monthScopedItems.push({ ...r, managerScore: avg });
-                return;
-              }
-            }
-          }
-          return;
-        }
+          return {
+            key: `${year}-${fMonth.calendarMonth}`,
+            data
+          };
+        })
+      );
 
-        const range = getEvaluationDateRange(r);
-        if (!range.startDate) return;
-        const rStart = range.startDate;
-        const rEnd = range.endDate || range.startDate;
+      if (cancelled) return;
 
-        // Skip multi-month container cycles from matching every month
-        const diffDays = Math.abs((rEnd.getTime() - rStart.getTime()) / (1000 * 60 * 60 * 24));
-        if (cadence === 'daily' && diffDays > 2) return;
-        if (cadence === 'weekly' && diffDays > 14) return;
-        if (cadence === 'monthly' && diffDays > 35) return;
+      const next: Record<string, any> = {};
 
-        const overlaps = (rStart >= mStart && rStart <= mEnd) ||
-          (rEnd >= mStart && rEnd <= mEnd);
-
-        if (overlaps) {
-          const isApproved = r.status === 'approved' ||
-            r.status === 'sm_final_approval' ||
-            (r.status as string) === 'Cycle Completed & Approved' ||
-            (r.status as string) === 'completed' ||
-            r.managerScore != null;
-
-          const scoreVal = r.managerScore != null
-            ? Number(r.managerScore)
-            : ((r as any).manager_score != null
-              ? Number((r as any).manager_score)
-              : (r.employeeOverallScore != null ? Number(r.employeeOverallScore) : null));
-
-          if (isApproved && scoreVal != null && scoreVal > 0) {
-            monthScopedItems.push({ ...r, managerScore: scoreVal });
-          }
-        }
+      results.forEach(({ key, data }) => {
+        next[key] = data;
       });
 
-      const groups = computeTopPerformersGroups(monthScopedItems, reportFilterDept, reportFilterTeam, mgrSearchQuery);
-      const isCurrentActiveMonth = fMonth.calendarMonth === (topPerformersMonth + 1);
+      setMonthlyExcelRankings(next);
+    } catch (error) {
+      console.error("Monthly Excel rankings loading failed:", error);
+    }
+  };
 
-      return {
-        key: `month_${fMonth.monthIndex}`,
-        label: monthLabel,
-        subLabel: undefined as string | undefined,
-        isSummaryYear: isCurrentActiveMonth,
-        totalEvaluations: monthScopedItems.length,
-        groups
-      };
-    });
-  }, [activeScopedResponsesForCards, topPerformersMonth, topPerformersFiscalYear, reportFilterDept, reportFilterTeam, mgrSearchQuery]);
+  loadMonthlyExcelRankings();
+
+  return () => {
+    cancelled = true;
+  };
+}, [topPerformersFiscalYear]);
+
+
+  // Top Performers — Monthly multi-column data (All 12 Months of the Financial Year: Apr - Mar)
+  
+const topPerformersMonthlyColumns = useMemo(() => {
+  const startYear = topPerformersFiscalYear;
+  const endYear = startYear + 1;
+
+  const isAllFilter = (value: any) => {
+    const normalized = String(value ?? '').trim().toLowerCase();
+    return !normalized ||
+      normalized === 'all' ||
+      normalized === 'all departments' ||
+      normalized === 'all teams' ||
+      normalized === 'all managers';
+  };
+
+  const normalize = (value: any) =>
+    String(value ?? '').trim().toLowerCase();
+
+  return FISCAL_MONTHS.map((fMonth) => {
+    const calYear =
+      fMonth.calendarMonth >= 4 ? startYear : endYear;
+
+    const yrShort = String(calYear).slice(-2);
+    const monthLabel = `${fMonth.shortName}'${yrShort}`;
+
+    // Use the exact monthly result returned by the Excel backend.
+    const key = `${calYear}-${fMonth.calendarMonth}`;
+    const report = monthlyExcelRankings[key];
+
+    // No independent score or ranking calculation in React.
+    const excelGroups = Array.isArray(report?.groups)
+      ? report.groups
+      : [];
+
+    // Apply UI filters to the backend results only.
+    const groups = excelGroups
+      .filter((group: any) => {
+        const departmentMatches =
+          isAllFilter(reportFilterDept) ||
+          normalize(group.departmentName) ===
+            normalize(reportFilterDept);
+
+        const teamMatches =
+          isAllFilter(reportFilterTeam) ||
+          normalize(group.teamName) ===
+            normalize(reportFilterTeam);
+
+        const managerMatches =
+          !normalize(mgrSearchQuery) ||
+          normalize(group.managerName).includes(
+            normalize(mgrSearchQuery)
+          );
+
+        return (
+          departmentMatches &&
+          teamMatches &&
+          managerMatches
+        );
+      })
+      .map((group: any) => ({
+        ...group,
+        // Keep the backend employee scores and ranks unchanged.
+        members: Array.isArray(group.members)
+          ? group.members
+          : []
+      }));
+
+    const isCurrentActiveMonth =
+      fMonth.calendarMonth === topPerformersMonth + 1;
+
+    return {
+      key: `month_${fMonth.monthIndex}`,
+      label: monthLabel,
+      subLabel: undefined as string | undefined,
+      isSummaryYear: isCurrentActiveMonth,
+
+      // Keep the count supplied by the backend.
+      totalEvaluations: report?.totalEvaluations ?? 0,
+
+      groups
+    };
+  });
+}, [
+  monthlyExcelRankings,
+  topPerformersMonth,
+  topPerformersFiscalYear,
+  reportFilterDept,
+  reportFilterTeam,
+  mgrSearchQuery
+]);
 
   // Top Performers — Quarterly (Q1: Apr-Jun, Q2: Jul-Sep, Q3: Oct-Dec, Q4: Jan-Mar of the Financial Year)
   const topPerformersQuarterlyColumns = useMemo(() => {
@@ -11847,7 +11960,24 @@ export const EvaluationTab: React.FC = () => {
             if (approvedDays.length > 0) {
               const scores = approvedDays.map((d: any) => Number(d.managerScore || d.earnedScore || d.employeeScore || 0)).filter((s: number) => s > 0);
               if (scores.length > 0) {
-                const avg = scores.reduce((a: number, b: number) => a + b, 0) / scores.length;
+                // Count standard working days in this month (Mon-Fri + 1st/3rd/5th Sat) to match Excel's attendance-adjusted score
+                let workingDaysInMonth = 0;
+                const dIter = new Date(calYear, mIdx, 1, 0, 0, 0, 0);
+                const mEndLocal = new Date(calYear, mIdx + 1, 0, 23, 59, 59, 999);
+                while (dIter <= mEndLocal) {
+                  const dow = dIter.getDay();
+                  if (dow !== 0) {
+                    if (dow === 6) {
+                      const weekOfMonth = Math.ceil(dIter.getDate() / 7);
+                      if (weekOfMonth !== 2 && weekOfMonth !== 4) workingDaysInMonth++;
+                    } else {
+                      workingDaysInMonth++;
+                    }
+                  }
+                  dIter.setDate(dIter.getDate() + 1);
+                }
+                const denom = Math.max(scores.length, workingDaysInMonth, 1);
+                const avg = scores.reduce((a: number, b: number) => a + b, 0) / denom;
                 monthScopedItems.push({ ...r, managerScore: avg });
                 return;
               }
@@ -21792,7 +21922,7 @@ export const EvaluationTab: React.FC = () => {
                         : (monthsMap.get(effectiveMonthFilter)?.days || curDailyRecords);
 
                       const curDayRec = curDailyRecords.find(d => d.dayIndex === activeMgrYearlyDailyIndex);
-                      const curDayLock = getYearlyDailyLockInfo(activeMgrYearlyDailyIndex, curDailyRecords);
+                      const curDayLock = getYearlyDailyLockInfo(activeMgrYearlyDailyIndex, curDailyRecords, employeeCode);
                       const curDayLabel = curDayRec?.dayLabel || `Day ${activeMgrYearlyDailyIndex}`;
 
                       const minDayIndex = curDailyRecords.length > 0 ? Math.min(...curDailyRecords.map(d => d.dayIndex)) : 1;

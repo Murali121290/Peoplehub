@@ -1768,8 +1768,9 @@ def export_rankings_matrix():
                 "daily_scores": {},
             }
 
-            emp_records_by_team.setdefault(team_val, []).append(rec)
-            emp_lookup[(emp_code, team_val)] = rec
+            group_key = f"{team_val} ({rep_mgr})" if rep_mgr else team_val
+            emp_records_by_team.setdefault(group_key, []).append(rec)
+            emp_lookup[(emp_code, group_key)] = rec
             emp_lookup[emp_code] = rec
 
         # Aggregate daily scores from the evaluation records
@@ -2074,6 +2075,79 @@ def export_rankings_matrix():
                         selected_team_members.append(m)
             top_performers_list = sorted(selected_team_members, key=all_teams_sort_key)
 
+
+        # Return the SAME calculated data used by the Excel export.
+        # This prevents the UI from independently calculating monthly scores.
+        if request.args.get("format", "").lower() == "json":
+            json_groups = []
+            total_evaluations = 0
+
+            for team_name, members in teams_to_export.items():
+                eligible = [
+                    m for m in members
+                    if m.get("calc_avg_score", -1.0) >= 0
+                ]
+
+                eligible.sort(key=all_teams_sort_key)
+                total_evaluations += len(eligible)
+
+                if not eligible:
+                    continue
+
+                first_member = eligible[0]
+
+                json_members = []
+                for rank, member in enumerate(eligible[:3], start=1):
+                    extra_worked_days = sum(
+                        1
+                        for d_str in (member.get("worked_dates") or set())
+                        if d_str in date_cols
+                        and (
+                            (lambda dt: is_date_week_off(dt) or dt in holiday_dates)(
+                                date.fromisoformat(d_str)
+                            )
+                        )
+                    )
+
+                    excused_leave = min(
+                        1.0,
+                        float(member.get("approved_leave_days", 0.0) or 0.0)
+                    )
+
+                    effective_working_days = max(
+                        1.0,
+                        float(standard_working_days)
+                        + extra_worked_days
+                        - excused_leave
+                    )
+
+                    json_members.append({
+                        "name": member.get("name", ""),
+                        "code": member.get("code", ""),
+                        "score": round(float(member["calc_avg_score"]), 2),
+                        "rank": rank,
+                        "workingDays": round(effective_working_days, 1),
+                        "presentDays": round(float(member.get("present_days", 0)), 1),
+                        "absentDays": round(float(member.get("absent_days", 0)), 1),
+                        "dailyScores": member.get("daily_scores", {})
+                    })
+
+                json_groups.append({
+                    "departmentName": first_member.get("dept", ""),
+                    "teamName": team_name,
+                    "managerName": first_member.get("reporting_manager", ""),
+                    "members": json_members
+                })
+
+            return jsonify({
+                "success": True,
+                "year": cur_year,
+                "month": cur_month,
+                "totalEvaluations": total_evaluations,
+                "groups": json_groups
+            })
+
+
         ws_top = wb.create_sheet(title="Top Performers")
         ws_top.views.sheetView[0].showGridLines = True
 
@@ -2216,7 +2290,12 @@ def export_rankings_matrix():
         ws_top.auto_filter.ref = f"A{table_header_row}:F{last_top_row}" 
 
         for t_name, members in teams_to_export.items():
-            clean_title = t_name.replace(":", "_").replace("/", "_").replace("\\", "_")[:31]
+            base_title = t_name.replace(":", "_").replace("/", "_").replace("\\", "_").replace("[", "(").replace("]", ")").replace("*", "").replace("?", "")[:31]
+            clean_title = base_title
+            suffix = 2
+            while clean_title in wb.sheetnames:
+                clean_title = f"{base_title[:28]}_{suffix}"
+                suffix += 1
             ws = wb.create_sheet(title=clean_title)
             ws.views.sheetView[0].showGridLines = True
 
