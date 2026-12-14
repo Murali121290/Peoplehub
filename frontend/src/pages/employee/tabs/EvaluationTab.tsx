@@ -1219,6 +1219,14 @@ export const EvaluationTab: React.FC = () => {
       if (l.status !== 'Approved') return false;
       const lEmp = String(l.employee_id || l.employeeId || l.emp_id || '').trim().toLowerCase();
       if (lEmp && lEmp !== cleanEmp) return false;
+      // Half-day leave is still a working day: the employee works the other half,
+      // so the E2R daily milestone must stay open.
+      const totalDays = Number(l.total_days ?? l.totalDays ?? l.days);
+      const isHalfDay =
+        (Number.isFinite(totalDays) && totalDays > 0 && totalDays <= 0.5) ||
+        l.is_half_day === true || l.half_day === true ||
+        /half/i.test(String(l.duration || l.leave_duration || l.session || ''));
+      if (isHalfDay) return false;
       const from = (l.from_date || l.startDate || '').split('T')[0];
       const to = (l.to_date || l.endDate || l.from_date || '').split('T')[0];
       if (!from) return false;

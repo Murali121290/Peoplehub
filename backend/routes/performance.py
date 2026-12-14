@@ -2148,146 +2148,6 @@ def export_rankings_matrix():
             })
 
 
-        ws_top = wb.create_sheet(title="Top Performers")
-        ws_top.views.sheetView[0].showGridLines = True
-
-        # Row 1: Title
-        top_perf_title_suffix = f" — {selected_team_param}" if not is_all_teams and selected_team_param else ""
-        ws_top.row_dimensions[1].height = 24
-        ws_top.cell(1, 1, f"{period_title} — Top Performers{top_perf_title_suffix}").font = banner_title_font
-        ws_top.cell(1, 1).alignment = Alignment(horizontal="left", vertical="center")
-
-        # Row 2: Date subtitle
-        ws_top.row_dimensions[2].height = 18
-        ws_top.cell(2, 1, f"Evaluation Period: {start_date.strftime('%d/%m/%Y')} to {end_date.strftime('%d/%m/%Y')} | Generated on {datetime.now().strftime('%d/%m/%Y')}").font = banner_sub_font
-        ws_top.cell(2, 1).alignment = Alignment(horizontal="left", vertical="center")
-
-        # Row 3: Blank separator
-        ws_top.row_dimensions[3].height = 6
-
-        # Top 3 Podium Cards at the Top of the Sheet (matching user request image)
-        top_3_overall = top_performers_list[:3]
-        if top_3_overall:
-            podium_card_title = f"Top Performers - {selected_team_param}" if not is_all_teams and selected_team_param else "Top Performers"
-            # Row 4: Card Title Header merged across B4:F4
-            ws_top.row_dimensions[4].height = 24
-            ws_top.merge_cells("B4:F4")
-            hdr_cell = ws_top.cell(4, 2, podium_card_title)
-            hdr_cell.fill = top_perf_header_fill
-            hdr_cell.font = top_perf_header_font
-            hdr_cell.alignment = left_align
-            for col_c in range(2, 7):
-                c = ws_top.cell(4, col_c)
-                c.border = top_perf_box_border
-                c.fill = top_perf_header_fill
-
-            medals = ["🥇 1.", "🥈 2.", "🥉 3."]
-            rank_fonts = [top_perf_rank1_font, top_perf_rank2_font, top_perf_rank3_font]
-
-            for r_i, tm in enumerate(top_3_overall):
-                podium_row = 5 + r_i
-                ws_top.row_dimensions[podium_row].height = 21
-
-                # Rank Medal (Column B)
-                c_medal = ws_top.cell(podium_row, 2, medals[r_i])
-                c_medal.font = rank_fonts[r_i]
-                c_medal.alignment = Alignment(horizontal="center", vertical="center")
-                c_medal.border = top_perf_box_border
-
-                # Employee Name (Columns C:E merged)
-                ws_top.merge_cells(start_row=podium_row, start_column=3, end_row=podium_row, end_column=5)
-                c_name = ws_top.cell(podium_row, 3, tm["name"])
-                c_name.font = top_perf_regular_font
-                c_name.alignment = left_align
-                for col_c in range(3, 6):
-                    ws_top.cell(podium_row, col_c).border = top_perf_box_border
-
-                # Average Score (Column F)
-                c_sc = ws_top.cell(podium_row, 6, f"Score: {round(tm['calc_avg_score'], 2)}%")
-                c_sc.font = top_perf_score_font
-                c_sc.alignment = Alignment(horizontal="center", vertical="center")
-                c_sc.border = top_perf_box_border
-
-            # Blank separator row after podium card
-            table_header_row = 10
-            ws_top.row_dimensions[8].height = 20
-            banner_row = 9
-        else:
-            banner_row = 4
-            table_header_row = 5
-
-        # Period Label Banner (e.g. Oct '26)
-        ws_top.row_dimensions[banner_row].height = 20
-        p_cell = ws_top.cell(banner_row, 1, start_date.strftime("%b '%y"))
-        p_cell.font = Font(name="Calibri", size=11, bold=True, color="FFFFFF")
-        p_cell.fill = top_sheet_header_fill
-        p_cell.alignment = Alignment(horizontal="left", vertical="center")
-        for c in range(2, 7):
-            ws_top.cell(banner_row, c).fill = top_sheet_header_fill
-
-        # Table Header
-        ws_top.row_dimensions[table_header_row].height = 26
-        top_headers = ["Rank", "Employee", "Employee Code", "Department", "Designation", "Score"]
-        for c_idx, h_text in enumerate(top_headers, 1):
-            h_cell = ws_top.cell(table_header_row, c_idx, h_text)
-            h_cell.fill = top_sheet_header_fill
-            h_cell.font = top_sheet_header_font
-            h_cell.border = data_border
-            h_cell.alignment = center_align if c_idx in [1, 3, 6] else left_align
-
-        # Data rows
-        for r_idx, m_emp in enumerate(top_performers_list, 1):
-            row_num = table_header_row + r_idx
-            ws_top.row_dimensions[row_num].height = 20
-            is_zebra = (r_idx % 2 == 0)
-            row_fill = zebra_fill if is_zebra else None
-
-            c_rank = ws_top.cell(row_num, 1, r_idx)
-            c_emp = ws_top.cell(row_num, 2, m_emp["name"])
-            c_code = ws_top.cell(row_num, 3, m_emp["code"])
-            c_dept = ws_top.cell(row_num, 4, m_emp["dept"])
-            c_team = ws_top.cell(row_num, 5, m_emp.get("designation") or m_emp["team"])
-            c_avg = ws_top.cell(row_num, 6, f"{round(m_emp['calc_avg_score'], 2)}%")
-
-            c_rank.font = top_sheet_rank_font
-            c_emp.font = regular_font
-            c_code.font = regular_font
-            c_dept.font = regular_font
-            c_team.font = regular_font
-            c_avg.font = top_sheet_score_font
-
-            c_rank.alignment = center_align
-            c_code.alignment = center_align
-            c_emp.alignment = left_align
-            c_dept.alignment = left_align
-            c_team.alignment = left_align
-            c_avg.alignment = center_align
-
-            for c in [c_rank, c_emp, c_code, c_dept, c_team, c_avg]:
-                c.border = data_border
-                if row_fill:
-                    c.fill = row_fill
-
-        # Auto-fit columns for Top Performers sheet
-        for col in ws_top.columns:
-            max_len = 0
-            col_letter = get_column_letter(col[0].column)
-            for cell in col:
-                v_str = str(cell.value or "")
-                max_len = max(max_len, len(v_str))
-            ws_top.column_dimensions[col_letter].width = max(max_len + 4, 12)
-
-        ws_top.column_dimensions["A"].width = 8
-        ws_top.column_dimensions["B"].width = 24
-        ws_top.column_dimensions["C"].width = 15
-        ws_top.column_dimensions["D"].width = 22
-        ws_top.column_dimensions["E"].width = 28
-        ws_top.column_dimensions["F"].width = 16
-        freeze_row = table_header_row + 1
-        ws_top.freeze_panes = f"A{freeze_row}"
-        # Enable Excel dropdown filter on headers
-        last_top_row = max(table_header_row + len(top_performers_list), table_header_row + 1)
-        ws_top.auto_filter.ref = f"A{table_header_row}:F{last_top_row}" 
 
         for t_name, members in teams_to_export.items():
             base_title = t_name.replace(":", "_").replace("/", "_").replace("\\", "_").replace("[", "(").replace("]", ")").replace("*", "").replace("?", "")[:31]
@@ -2602,6 +2462,11 @@ def export_rankings_matrix():
             last_member_row = max(row_idx - 1, team_table_hdr_row + 1)
             last_hdr_letter = get_column_letter(len(headers))
             ws.auto_filter.ref = f"A{team_table_hdr_row}:{last_hdr_letter}{last_member_row}" 
+
+        # openpyxl cannot save a workbook with no sheets (e.g. no team matched the filters)
+        if not wb.sheetnames:
+            ws_empty = wb.create_sheet(title="No Data")
+            ws_empty.cell(1, 1, f"{period_title} — No evaluation data for the selected filters")
 
         out = BytesIO()
         wb.save(out)
