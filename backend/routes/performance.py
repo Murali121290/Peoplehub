@@ -1704,11 +1704,43 @@ def export_rankings_matrix():
             worked_dates = set()
             daily_att_status = {}
 
+            # Approved One Day Wages (ODW) dates — an approved ODW day with any real
+            # check-in (web/card) counts as worked, matching the E2R UI unlock rule.
+            odw_dates = set()
+            if emp:
+                from models.shift_request import ShiftRequest
+                import re as _re
+                odw_reqs = ShiftRequest.query.filter(
+                    ShiftRequest.employee_id == str(emp.employee_id),
+                    ShiftRequest.request_type == "One Day Wages",
+                    ShiftRequest.status == "Approved",
+                    ShiftRequest.from_date <= end_date,
+                    ShiftRequest.to_date >= start_date,
+                ).all()
+                for w in odw_reqs:
+                    is_ot = "Overtime Compensation" in (w.reason or "") or "Day(s) ODW" in (w.requested_shift or "")
+                    if is_ot:
+                        # Overtime-compensation ODW only covers the explicitly claimed dates
+                        odw_dates.update(_re.findall(r'\b\d{4}-\d{2}-\d{2}\b', w.reason or ''))
+                    else:
+                        cur_w = max(w.from_date, start_date)
+                        while cur_w <= min(w.to_date, end_date):
+                            odw_dates.add(cur_w.strftime("%Y-%m-%d"))
+                            cur_w += timedelta(days=1)
+
+            # Only real check-in/out times count. Regularization times are copied into
+            # check_in/check_out when the manager APPROVES, so pending/rejected requests are ignored.
+            def _has_val(v):
+                return bool(v) and str(v).strip() not in ("-", "—", "Not Checked Out")
+
             for a in user_atts:
                 recorded_dates.add(a.attendance_date)
                 st = (a.status or "").strip().lower()
                 d_key = a.attendance_date.strftime("%Y-%m-%d")
-                if (a.check_in and a.check_out) or (a.card_check_in and a.card_check_out):
+                has_web_pair = _has_val(a.check_in) and _has_val(a.check_out)
+                has_card_pair = _has_val(a.card_check_in) and _has_val(a.card_check_out)
+                has_any_in = _has_val(a.check_in) or _has_val(a.card_check_in)
+                if has_web_pair or has_card_pair or (d_key in odw_dates and has_any_in):
                     worked_dates.add(d_key)
                 if st == "present":
                     present_days += 1.0
@@ -1741,13 +1773,41 @@ def export_rankings_matrix():
                             day_leave_val = float(l.total_days if l.from_date == l.to_date else 1.0)
                             if not is_lop_leave and (d_key not in worked_dates or day_leave_val <= 0.5):
                                 approved_leave_days += min(1.0, day_leave_val)
+                            # Half-day leave is still a working day (E2R UI keeps it unlocked):
+                            # mark it "Half Day" so the filled score is counted, not hidden as "Leave".
+                            day_label = "Half Day" if day_leave_val <= 0.5 else "Leave"
                             if cur_l not in recorded_dates:
                                 absent_days += day_leave_val
                                 recorded_dates.add(cur_l)
-                                daily_att_status[d_key] = "Leave"
-                            elif d_key not in daily_att_status or daily_att_status[d_key] == "Absent":
-                                daily_att_status[d_key] = "Leave"
+                                daily_att_status[d_key] = day_label
+                            elif d_key not in daily_att_status or daily_att_status[d_key] in ("Absent", "Leave"):
+                                daily_att_status[d_key] = day_label
                         cur_l += timedelta(days=1)
+
+            # Implicit absences — mirrors the Attendance calendar: a past working day
+            # (not week-off / holiday) with no leave, no worked status and no check-in at all
+            # is "Absent". Without this, weekly/monthly scores spread across the week would
+            # wrongly show on days the employee never came in.
+            att_by_date = {a.attendance_date: a for a in user_atts}
+            today_d = date.today()
+            cur_a = start_date
+            while cur_a <= min(end_date, today_d - timedelta(days=1)):
+                d_key = cur_a.strftime("%Y-%m-%d")
+                if (
+                    d_key not in daily_att_status
+                    and d_key not in worked_dates
+                    and cur_a not in holiday_dates
+                    and not is_date_week_off(cur_a)
+                ):
+                    a = att_by_date.get(cur_a)
+                    no_check_in = a is None or not (
+                        _has_val(a.check_in) or _has_val(a.card_check_in)
+                    )
+                    if no_check_in:
+                        daily_att_status[d_key] = "Absent"
+                        absent_days += 1.0
+                        recorded_dates.add(cur_a)
+                cur_a += timedelta(days=1)
 
             rep_mgr = (getattr(ke, 'reporting_manager', None) or (getattr(emp, 'reporting_manager', None) if emp else None) or "").strip()
             rec = {
@@ -1768,8 +1828,9 @@ def export_rankings_matrix():
                 "daily_scores": {},
             }
 
-            emp_records_by_team.setdefault(team_val, []).append(rec)
-            emp_lookup[(emp_code, team_val)] = rec
+            group_key = f"{team_val} ({rep_mgr})" if rep_mgr else team_val
+            emp_records_by_team.setdefault(group_key, []).append(rec)
+            emp_lookup[(emp_code, group_key)] = rec
             emp_lookup[emp_code] = rec
 
         # Aggregate daily scores from the evaluation records
@@ -2074,149 +2135,87 @@ def export_rankings_matrix():
                         selected_team_members.append(m)
             top_performers_list = sorted(selected_team_members, key=all_teams_sort_key)
 
-        ws_top = wb.create_sheet(title="Top Performers")
-        ws_top.views.sheetView[0].showGridLines = True
 
-        # Row 1: Title
-        top_perf_title_suffix = f" — {selected_team_param}" if not is_all_teams and selected_team_param else ""
-        ws_top.row_dimensions[1].height = 24
-        ws_top.cell(1, 1, f"{period_title} — Top Performers{top_perf_title_suffix}").font = banner_title_font
-        ws_top.cell(1, 1).alignment = Alignment(horizontal="left", vertical="center")
+        # Return the SAME calculated data used by the Excel export.
+        # This prevents the UI from independently calculating monthly scores.
+        if request.args.get("format", "").lower() == "json":
+            json_groups = []
+            total_evaluations = 0
 
-        # Row 2: Date subtitle
-        ws_top.row_dimensions[2].height = 18
-        ws_top.cell(2, 1, f"Evaluation Period: {start_date.strftime('%d/%m/%Y')} to {end_date.strftime('%d/%m/%Y')} | Generated on {datetime.now().strftime('%d/%m/%Y')}").font = banner_sub_font
-        ws_top.cell(2, 1).alignment = Alignment(horizontal="left", vertical="center")
+            for team_name, members in teams_to_export.items():
+                eligible = [
+                    m for m in members
+                    if m.get("calc_avg_score", -1.0) >= 0
+                ]
 
-        # Row 3: Blank separator
-        ws_top.row_dimensions[3].height = 6
+                eligible.sort(key=all_teams_sort_key)
+                total_evaluations += len(eligible)
 
-        # Top 3 Podium Cards at the Top of the Sheet (matching user request image)
-        top_3_overall = top_performers_list[:3]
-        if top_3_overall:
-            podium_card_title = f"Top Performers - {selected_team_param}" if not is_all_teams and selected_team_param else "Top Performers"
-            # Row 4: Card Title Header merged across B4:F4
-            ws_top.row_dimensions[4].height = 24
-            ws_top.merge_cells("B4:F4")
-            hdr_cell = ws_top.cell(4, 2, podium_card_title)
-            hdr_cell.fill = top_perf_header_fill
-            hdr_cell.font = top_perf_header_font
-            hdr_cell.alignment = left_align
-            for col_c in range(2, 7):
-                c = ws_top.cell(4, col_c)
-                c.border = top_perf_box_border
-                c.fill = top_perf_header_fill
+                if not eligible:
+                    continue
 
-            medals = ["🥇 1.", "🥈 2.", "🥉 3."]
-            rank_fonts = [top_perf_rank1_font, top_perf_rank2_font, top_perf_rank3_font]
+                first_member = eligible[0]
 
-            for r_i, tm in enumerate(top_3_overall):
-                podium_row = 5 + r_i
-                ws_top.row_dimensions[podium_row].height = 21
+                json_members = []
+                for rank, member in enumerate(eligible[:3], start=1):
+                    extra_worked_days = sum(
+                        1
+                        for d_str in (member.get("worked_dates") or set())
+                        if d_str in date_cols
+                        and (
+                            (lambda dt: is_date_week_off(dt) or dt in holiday_dates)(
+                                date.fromisoformat(d_str)
+                            )
+                        )
+                    )
 
-                # Rank Medal (Column B)
-                c_medal = ws_top.cell(podium_row, 2, medals[r_i])
-                c_medal.font = rank_fonts[r_i]
-                c_medal.alignment = Alignment(horizontal="center", vertical="center")
-                c_medal.border = top_perf_box_border
+                    excused_leave = min(
+                        1.0,
+                        float(member.get("approved_leave_days", 0.0) or 0.0)
+                    )
 
-                # Employee Name (Columns C:E merged)
-                ws_top.merge_cells(start_row=podium_row, start_column=3, end_row=podium_row, end_column=5)
-                c_name = ws_top.cell(podium_row, 3, tm["name"])
-                c_name.font = top_perf_regular_font
-                c_name.alignment = left_align
-                for col_c in range(3, 6):
-                    ws_top.cell(podium_row, col_c).border = top_perf_box_border
+                    effective_working_days = max(
+                        1.0,
+                        float(standard_working_days)
+                        + extra_worked_days
+                        - excused_leave
+                    )
 
-                # Average Score (Column F)
-                c_sc = ws_top.cell(podium_row, 6, f"Score: {round(tm['calc_avg_score'], 2)}%")
-                c_sc.font = top_perf_score_font
-                c_sc.alignment = Alignment(horizontal="center", vertical="center")
-                c_sc.border = top_perf_box_border
+                    json_members.append({
+                        "name": member.get("name", ""),
+                        "code": member.get("code", ""),
+                        "score": round(float(member["calc_avg_score"]), 2),
+                        "rank": rank,
+                        "workingDays": round(effective_working_days, 1),
+                        "presentDays": round(float(member.get("present_days", 0)), 1),
+                        "absentDays": round(float(member.get("absent_days", 0)), 1),
+                        "dailyScores": member.get("daily_scores", {})
+                    })
 
-            # Blank separator row after podium card
-            table_header_row = 10
-            ws_top.row_dimensions[8].height = 20
-            banner_row = 9
-        else:
-            banner_row = 4
-            table_header_row = 5
+                json_groups.append({
+                    "departmentName": first_member.get("dept", ""),
+                    "teamName": team_name,
+                    "managerName": first_member.get("reporting_manager", ""),
+                    "members": json_members
+                })
 
-        # Period Label Banner (e.g. Oct '26)
-        ws_top.row_dimensions[banner_row].height = 20
-        p_cell = ws_top.cell(banner_row, 1, start_date.strftime("%b '%y"))
-        p_cell.font = Font(name="Calibri", size=11, bold=True, color="FFFFFF")
-        p_cell.fill = top_sheet_header_fill
-        p_cell.alignment = Alignment(horizontal="left", vertical="center")
-        for c in range(2, 7):
-            ws_top.cell(banner_row, c).fill = top_sheet_header_fill
+            return jsonify({
+                "success": True,
+                "year": cur_year,
+                "month": cur_month,
+                "totalEvaluations": total_evaluations,
+                "groups": json_groups
+            })
 
-        # Table Header
-        ws_top.row_dimensions[table_header_row].height = 26
-        top_headers = ["Rank", "Employee", "Employee Code", "Department", "Designation", "Score"]
-        for c_idx, h_text in enumerate(top_headers, 1):
-            h_cell = ws_top.cell(table_header_row, c_idx, h_text)
-            h_cell.fill = top_sheet_header_fill
-            h_cell.font = top_sheet_header_font
-            h_cell.border = data_border
-            h_cell.alignment = center_align if c_idx in [1, 3, 6] else left_align
 
-        # Data rows
-        for r_idx, m_emp in enumerate(top_performers_list, 1):
-            row_num = table_header_row + r_idx
-            ws_top.row_dimensions[row_num].height = 20
-            is_zebra = (r_idx % 2 == 0)
-            row_fill = zebra_fill if is_zebra else None
-
-            c_rank = ws_top.cell(row_num, 1, r_idx)
-            c_emp = ws_top.cell(row_num, 2, m_emp["name"])
-            c_code = ws_top.cell(row_num, 3, m_emp["code"])
-            c_dept = ws_top.cell(row_num, 4, m_emp["dept"])
-            c_team = ws_top.cell(row_num, 5, m_emp.get("designation") or m_emp["team"])
-            c_avg = ws_top.cell(row_num, 6, f"{round(m_emp['calc_avg_score'], 2)}%")
-
-            c_rank.font = top_sheet_rank_font
-            c_emp.font = regular_font
-            c_code.font = regular_font
-            c_dept.font = regular_font
-            c_team.font = regular_font
-            c_avg.font = top_sheet_score_font
-
-            c_rank.alignment = center_align
-            c_code.alignment = center_align
-            c_emp.alignment = left_align
-            c_dept.alignment = left_align
-            c_team.alignment = left_align
-            c_avg.alignment = center_align
-
-            for c in [c_rank, c_emp, c_code, c_dept, c_team, c_avg]:
-                c.border = data_border
-                if row_fill:
-                    c.fill = row_fill
-
-        # Auto-fit columns for Top Performers sheet
-        for col in ws_top.columns:
-            max_len = 0
-            col_letter = get_column_letter(col[0].column)
-            for cell in col:
-                v_str = str(cell.value or "")
-                max_len = max(max_len, len(v_str))
-            ws_top.column_dimensions[col_letter].width = max(max_len + 4, 12)
-
-        ws_top.column_dimensions["A"].width = 8
-        ws_top.column_dimensions["B"].width = 24
-        ws_top.column_dimensions["C"].width = 15
-        ws_top.column_dimensions["D"].width = 22
-        ws_top.column_dimensions["E"].width = 28
-        ws_top.column_dimensions["F"].width = 16
-        freeze_row = table_header_row + 1
-        ws_top.freeze_panes = f"A{freeze_row}"
-        # Enable Excel dropdown filter on headers
-        last_top_row = max(table_header_row + len(top_performers_list), table_header_row + 1)
-        ws_top.auto_filter.ref = f"A{table_header_row}:F{last_top_row}" 
 
         for t_name, members in teams_to_export.items():
-            clean_title = t_name.replace(":", "_").replace("/", "_").replace("\\", "_")[:31]
+            base_title = t_name.replace(":", "_").replace("/", "_").replace("\\", "_").replace("[", "(").replace("]", ")").replace("*", "").replace("?", "")[:31]
+            clean_title = base_title
+            suffix = 2
+            while clean_title in wb.sheetnames:
+                clean_title = f"{base_title[:28]}_{suffix}"
+                suffix += 1
             ws = wb.create_sheet(title=clean_title)
             ws.views.sheetView[0].showGridLines = True
 
@@ -2523,6 +2522,11 @@ def export_rankings_matrix():
             last_member_row = max(row_idx - 1, team_table_hdr_row + 1)
             last_hdr_letter = get_column_letter(len(headers))
             ws.auto_filter.ref = f"A{team_table_hdr_row}:{last_hdr_letter}{last_member_row}" 
+
+        # openpyxl cannot save a workbook with no sheets (e.g. no team matched the filters)
+        if not wb.sheetnames:
+            ws_empty = wb.create_sheet(title="No Data")
+            ws_empty.cell(1, 1, f"{period_title} — No evaluation data for the selected filters")
 
         out = BytesIO()
         wb.save(out)
