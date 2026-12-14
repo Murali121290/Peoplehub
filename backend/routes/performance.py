@@ -1704,11 +1704,43 @@ def export_rankings_matrix():
             worked_dates = set()
             daily_att_status = {}
 
+            # Approved One Day Wages (ODW) dates — an approved ODW day with any real
+            # check-in (web/card) counts as worked, matching the E2R UI unlock rule.
+            odw_dates = set()
+            if emp:
+                from models.shift_request import ShiftRequest
+                import re as _re
+                odw_reqs = ShiftRequest.query.filter(
+                    ShiftRequest.employee_id == str(emp.employee_id),
+                    ShiftRequest.request_type == "One Day Wages",
+                    ShiftRequest.status == "Approved",
+                    ShiftRequest.from_date <= end_date,
+                    ShiftRequest.to_date >= start_date,
+                ).all()
+                for w in odw_reqs:
+                    is_ot = "Overtime Compensation" in (w.reason or "") or "Day(s) ODW" in (w.requested_shift or "")
+                    if is_ot:
+                        # Overtime-compensation ODW only covers the explicitly claimed dates
+                        odw_dates.update(_re.findall(r'\b\d{4}-\d{2}-\d{2}\b', w.reason or ''))
+                    else:
+                        cur_w = max(w.from_date, start_date)
+                        while cur_w <= min(w.to_date, end_date):
+                            odw_dates.add(cur_w.strftime("%Y-%m-%d"))
+                            cur_w += timedelta(days=1)
+
+            # Only real check-in/out times count. Regularization times are copied into
+            # check_in/check_out when the manager APPROVES, so pending/rejected requests are ignored.
+            def _has_val(v):
+                return bool(v) and str(v).strip() not in ("-", "—", "Not Checked Out")
+
             for a in user_atts:
                 recorded_dates.add(a.attendance_date)
                 st = (a.status or "").strip().lower()
                 d_key = a.attendance_date.strftime("%Y-%m-%d")
-                if (a.check_in and a.check_out) or (a.card_check_in and a.card_check_out):
+                has_web_pair = _has_val(a.check_in) and _has_val(a.check_out)
+                has_card_pair = _has_val(a.card_check_in) and _has_val(a.card_check_out)
+                has_any_in = _has_val(a.check_in) or _has_val(a.card_check_in)
+                if has_web_pair or has_card_pair or (d_key in odw_dates and has_any_in):
                     worked_dates.add(d_key)
                 if st == "present":
                     present_days += 1.0
@@ -1741,13 +1773,41 @@ def export_rankings_matrix():
                             day_leave_val = float(l.total_days if l.from_date == l.to_date else 1.0)
                             if not is_lop_leave and (d_key not in worked_dates or day_leave_val <= 0.5):
                                 approved_leave_days += min(1.0, day_leave_val)
+                            # Half-day leave is still a working day (E2R UI keeps it unlocked):
+                            # mark it "Half Day" so the filled score is counted, not hidden as "Leave".
+                            day_label = "Half Day" if day_leave_val <= 0.5 else "Leave"
                             if cur_l not in recorded_dates:
                                 absent_days += day_leave_val
                                 recorded_dates.add(cur_l)
-                                daily_att_status[d_key] = "Leave"
-                            elif d_key not in daily_att_status or daily_att_status[d_key] == "Absent":
-                                daily_att_status[d_key] = "Leave"
+                                daily_att_status[d_key] = day_label
+                            elif d_key not in daily_att_status or daily_att_status[d_key] in ("Absent", "Leave"):
+                                daily_att_status[d_key] = day_label
                         cur_l += timedelta(days=1)
+
+            # Implicit absences — mirrors the Attendance calendar: a past working day
+            # (not week-off / holiday) with no leave, no worked status and no check-in at all
+            # is "Absent". Without this, weekly/monthly scores spread across the week would
+            # wrongly show on days the employee never came in.
+            att_by_date = {a.attendance_date: a for a in user_atts}
+            today_d = date.today()
+            cur_a = start_date
+            while cur_a <= min(end_date, today_d - timedelta(days=1)):
+                d_key = cur_a.strftime("%Y-%m-%d")
+                if (
+                    d_key not in daily_att_status
+                    and d_key not in worked_dates
+                    and cur_a not in holiday_dates
+                    and not is_date_week_off(cur_a)
+                ):
+                    a = att_by_date.get(cur_a)
+                    no_check_in = a is None or not (
+                        _has_val(a.check_in) or _has_val(a.card_check_in)
+                    )
+                    if no_check_in:
+                        daily_att_status[d_key] = "Absent"
+                        absent_days += 1.0
+                        recorded_dates.add(cur_a)
+                cur_a += timedelta(days=1)
 
             rep_mgr = (getattr(ke, 'reporting_manager', None) or (getattr(emp, 'reporting_manager', None) if emp else None) or "").strip()
             rec = {
