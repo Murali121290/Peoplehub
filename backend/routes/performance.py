@@ -2209,7 +2209,197 @@ def export_rankings_matrix():
 
 
 
-        for t_name, members in teams_to_export.items():
+        # -------------------------------------------------------------
+        # One sheet per TEAM. Inside each sheet:
+        #   1. Overall Top Performers for the whole team (top of sheet)
+        #   2. One block per reporting manager: Top 3 + table + manager total
+        #   3. TEAM TOTAL row at the bottom
+        # (calc_avg_score was already computed for every member above.)
+        # -------------------------------------------------------------
+        def ranking_sort_key(m):
+            # Score desc, then fewer absent days, more present days, name
+            return (
+                -m.get("calc_avg_score", -1.0),
+                m.get("absent_days", 0.0),
+                -m.get("present_days", 0.0),
+                m.get("name", "")
+            )
+
+        def emp_effective_working_days(emp):
+            extra_worked_days = sum(
+                1 for d_str in (emp.get("worked_dates") or set())
+                if d_str in date_cols and (
+                    (lambda dt_v: is_date_week_off(dt_v) or dt_v in holiday_dates)(date.fromisoformat(d_str))
+                )
+            )
+            excused_leave = min(1.0, float(emp.get("approved_leave_days", 0.0) or 0.0))
+            return max(1.0, float(standard_working_days) + extra_worked_days - excused_leave)
+
+        medals = ["🥇 1.", "🥈 2.", "🥉 3."]
+        rank_fonts = [top_perf_rank1_font, top_perf_rank2_font, top_perf_rank3_font]
+        manager_section_fill = PatternFill(start_color="E0F2F1", end_color="E0F2F1", fill_type="solid")
+        manager_section_font = Font(name="Calibri", size=12, bold=True, color="0F4C5C")
+
+        def write_top_card(ws, start_row, title, members_list):
+            """Writes a Top-3 card starting at start_row. Returns the next free row."""
+            top_3 = sorted(
+                [m for m in members_list if m.get("calc_avg_score", -1.0) >= 0],
+                key=ranking_sort_key
+            )[:3]
+            if not top_3:
+                return start_row
+            ws.row_dimensions[start_row].height = 24
+            ws.merge_cells(start_row=start_row, start_column=2, end_row=start_row, end_column=4)
+            hdr_cell = ws.cell(start_row, 2, title)
+            hdr_cell.fill = top_perf_header_fill
+            hdr_cell.font = top_perf_header_font
+            hdr_cell.alignment = left_align
+            for col_c in range(2, 5):
+                c = ws.cell(start_row, col_c)
+                c.border = top_perf_box_border
+                c.fill = top_perf_header_fill
+            for r_i, tm in enumerate(top_3):
+                cur_row = start_row + 1 + r_i
+                ws.row_dimensions[cur_row].height = 20
+                c_medal = ws.cell(cur_row, 2, medals[r_i])
+                c_medal.font = rank_fonts[r_i]
+                c_medal.alignment = Alignment(horizontal="center", vertical="center")
+                c_medal.border = top_perf_box_border
+                c_name = ws.cell(cur_row, 3, tm["name"])
+                c_name.font = top_perf_regular_font
+                c_name.alignment = left_align
+                c_name.border = top_perf_box_border
+                c_sc = ws.cell(cur_row, 4, f"Score: {round(tm['calc_avg_score'], 2)}%")
+                c_sc.font = top_perf_score_font
+                c_sc.alignment = Alignment(horizontal="center", vertical="center")
+                c_sc.border = top_perf_box_border
+            return start_row + 1 + len(top_3) + 1  # one spacer row
+
+        def write_total_row(ws, row, label, member_count, averages, present, absent):
+            ws.row_dimensions[row].height = 24
+            avg_txt = f"{round(sum(averages) / len(averages), 1)}%" if averages else "—"
+            vals = ["", "", label, "", f"{member_count} Members"] + ["" for _ in date_cols] + [
+                avg_txt, standard_working_days, round(present, 1), round(absent, 1)
+            ]
+            for col_i, v in enumerate(vals, 1):
+                cell = ws.cell(row, col_i, v)
+                cell.fill = teal_total_fill
+                cell.font = total_font
+                cell.border = total_border
+                cell.alignment = left_align if col_i in [3, 5] else center_align
+
+        def write_member_table(ws, hdr_row, members_list):
+            """Writes header + member rows. Returns (next_row, averages, present, absent)."""
+            ws.row_dimensions[hdr_row].height = 28
+            for c_idx, h_text in enumerate(headers, 1):
+                cell = ws.cell(hdr_row, c_idx, h_text)
+                cell.fill = teal_header_fill
+                cell.font = header_font
+                cell.border = data_border
+                cell.alignment = center_align
+
+            averages = []
+            total_present = 0.0
+            total_absent = 0.0
+            row_idx = hdr_row + 1
+            for s_idx, emp in enumerate(sorted(members_list, key=ranking_sort_key), 1):
+                ws.row_dimensions[row_idx].height = 20
+                row_fill = zebra_fill if (row_idx % 2 == 1) else None
+
+                c_sno = ws.cell(row_idx, 1, s_idx)
+                c_dept = ws.cell(row_idx, 2, emp["dept"])
+                c_team = ws.cell(row_idx, 3, emp["team"])
+                c_code = ws.cell(row_idx, 4, emp["code"])
+                c_name = ws.cell(row_idx, 5, emp["name"])
+                c_sno.alignment = center_align
+                c_code.alignment = center_align
+                c_dept.alignment = left_align
+                c_team.alignment = left_align
+                c_name.alignment = left_align
+                for c in [c_sno, c_dept, c_team, c_code, c_name]:
+                    c.font = regular_font
+                    c.border = data_border
+                    if row_fill:
+                        c.fill = row_fill
+
+                numeric_scores = []
+                for d_idx, d_str in enumerate(date_cols, 6):
+                    val = emp["daily_scores"].get(d_str, "")
+                    cell = ws.cell(row_idx, d_idx)
+                    cell.border = data_border
+                    dt_obj = None
+                    try:
+                        dt_obj = date.fromisoformat(d_str)
+                    except Exception:
+                        pass
+                    is_wkoff = is_date_week_off(dt_obj) if dt_obj else False
+                    is_hldy = (dt_obj in holiday_dates) if dt_obj else False
+                    att_status = (emp.get("daily_att_status") or {}).get(d_str)
+                    # Non-working days and absences win unless the employee actually worked that day
+                    worked_on_day = d_str in (emp.get("worked_dates") or set())
+                    if is_hldy and not worked_on_day:
+                        cell.value, cell.fill, cell.font = "Holiday", weekoff_fill, weekoff_font
+                    elif is_wkoff and not worked_on_day:
+                        cell.value, cell.fill, cell.font = "Week Off", weekoff_fill, weekoff_font
+                    elif att_status == "Leave" and not worked_on_day:
+                        cell.value, cell.fill, cell.font = "Leave", leave_fill, leave_font
+                    elif att_status == "Absent" and not worked_on_day:
+                        cell.value, cell.fill, cell.font = "Absent", absent_fill, absent_font
+                    elif isinstance(val, (int, float)):
+                        cell.value = float(val)
+                        cell.font = regular_font
+                        cell.number_format = "0.00"
+                        if row_fill:
+                            cell.fill = row_fill
+                        numeric_scores.append(float(val))
+                    elif val == "Approval needed":
+                        cell.value, cell.fill, cell.font = "Approval needed", approval_fill, approval_font
+                    elif val == "Not Filled":
+                        cell.value, cell.fill, cell.font = "Not Filled", not_filled_fill, not_filled_font
+                    else:
+                        cell.value = ""
+                        cell.font = regular_font
+                        if row_fill:
+                            cell.fill = row_fill
+                    cell.alignment = center_align
+
+                avg_col_idx = 5 + len(date_cols) + 1
+                avg_cell = ws.cell(row_idx, avg_col_idx)
+                avg_cell.border = data_border
+                avg_cell.alignment = center_align
+                if row_fill:
+                    avg_cell.fill = row_fill
+                if numeric_scores:
+                    emp_avg = round(sum(numeric_scores) / emp_effective_working_days(emp), 2)
+                    avg_cell.value = f"{emp_avg}%"
+                    avg_cell.font = score_bold_font
+                    averages.append(emp_avg)
+                else:
+                    avg_cell.value = "—"
+                    avg_cell.font = regular_font
+
+                for off, v in enumerate([standard_working_days, round(emp["present_days"], 1), round(emp["absent_days"], 1)], 1):
+                    c = ws.cell(row_idx, avg_col_idx + off, v)
+                    c.font = regular_font
+                    c.border = data_border
+                    c.alignment = center_align
+                    if row_fill:
+                        c.fill = row_fill
+                total_present += emp["present_days"]
+                total_absent += emp["absent_days"]
+                row_idx += 1
+
+            return row_idx, averages, total_present, total_absent
+
+        # Regroup "Team (Manager)" keys into Team -> Manager -> members
+        sheets_by_team = {}
+        for _grp_key, grp_members in teams_to_export.items():
+            for m in grp_members:
+                team_nm = (m.get("team") or _grp_key.split(" (")[0] or "Team").strip()
+                mgr_nm = (m.get("reporting_manager") or "").strip() or "Unassigned"
+                sheets_by_team.setdefault(team_nm, {}).setdefault(mgr_nm, []).append(m)
+
+        for t_name, managers in sheets_by_team.items():
             base_title = t_name.replace(":", "_").replace("/", "_").replace("\\", "_").replace("[", "(").replace("]", ")").replace("*", "").replace("?", "")[:31]
             clean_title = base_title
             suffix = 2
@@ -2219,309 +2409,72 @@ def export_rankings_matrix():
             ws = wb.create_sheet(title=clean_title)
             ws.views.sheetView[0].showGridLines = True
 
-            # Row 1: Period Title Banner (e.g. Monthly Performance Report - October 2026 - Project Management)
+            # Rows 1-2: banner
             ws.row_dimensions[1].height = 24
             ws.cell(1, 1, f"{period_title} — {t_name}").font = banner_title_font
             ws.cell(1, 1).alignment = Alignment(horizontal="left", vertical="center")
-
-            # Row 2: Date Range & Generation Metadata
             ws.row_dimensions[2].height = 18
             ws.cell(2, 1, f"Evaluation Period: {start_date.strftime('%d/%m/%Y')} to {end_date.strftime('%d/%m/%Y')} | Generated on {datetime.now().strftime('%d/%m/%Y')}").font = banner_sub_font
             ws.cell(2, 1).alignment = Alignment(horizontal="left", vertical="center")
-
-            # Row 3: Empty separator row
             ws.row_dimensions[3].height = 6
 
-            # Pre-compute average numeric score and sort members first so Top Performers card can be placed at the top
-            for m in members:
-                # Sum the score earned on working days (excluding week-offs, holidays, and leaves)
-                num_scs = []
-                for d_str, v in m["daily_scores"].items():
-                    if not isinstance(v, (int, float)):
-                        continue
-                    dt = None
-                    try:
-                        dt = date.fromisoformat(d_str)
-                    except Exception:
-                        pass
-                    # Skip week-offs, holidays, leaves, and absences from being counted as score unless employee checked in & out
-                    worked_on_day = d_str in (m.get("worked_dates") or set())
-                    if not worked_on_day:
-                        if dt and (is_date_week_off(dt) or dt in holiday_dates):
-                            continue
-                        att_st = (m.get("daily_att_status") or {}).get(d_str)
-                        if att_st in ["Leave", "Absent"]:
-                            continue
-                    num_scs.append(float(v))
+            # Overall Top Performers for the whole team
+            all_team_members = [m for mgr_list in managers.values() for m in mgr_list]
+            cur_row = write_top_card(ws, 4, f"Overall Top Performers - {t_name}", all_team_members)
+            cur_row += 1
 
-                # Formula: Total score on present working days divided by (standard working days + extra worked holidays/weekoffs - up to 1.0 excused approved leave)
-                extra_worked_days = sum(
-                    1 for d_str in (m.get("worked_dates") or set())
-                    if d_str in date_cols and (
-                        (lambda dt_v: is_date_week_off(dt_v) or dt_v in holiday_dates)(date.fromisoformat(d_str))
-                    )
-                )
-                excused_leave = min(1.0, float(m.get("approved_leave_days", 0.0) or 0.0))
-                emp_working_days = max(1.0, float(standard_working_days) + extra_worked_days - excused_leave)
-                avg_sc = round((sum(num_scs) / emp_working_days), 2) if num_scs else -1.0
+            # Managers ordered by name, "Unassigned" last
+            mgr_order = sorted(managers.keys(), key=lambda n: (n == "Unassigned", n.lower()))
+            team_averages = []
+            team_present = 0.0
+            team_absent = 0.0
+            first_table = None  # (hdr_row, last_row) for the auto-filter
 
-                m["calc_avg_score"] = avg_sc
+            for mgr_nm in mgr_order:
+                mgr_members = managers[mgr_nm]
 
-            # Sort members by:
-            # 1. Score (Higher score ranks first)
-            # 2. Absent Days (Lower absent days ranks first as tie-breaker)
-            # 3. Present Days (Higher present days ranks first)
-            # 4. Name (Alphabetical)
-            def ranking_sort_key(m):
-                return (
-                    -m.get("calc_avg_score", -1.0),
-                    m.get("absent_days", 0.0),
-                    -m.get("present_days", 0.0),
-                    m.get("name", "")
-                )
+                # Manager section heading
+                ws.row_dimensions[cur_row].height = 26
+                ws.merge_cells(start_row=cur_row, start_column=1, end_row=cur_row, end_column=5)
+                sec = ws.cell(cur_row, 1, f"Manager: {mgr_nm}   ({len(mgr_members)} members)")
+                sec.font = manager_section_font
+                sec.alignment = left_align
+                for col_c in range(1, 6):
+                    ws.cell(cur_row, col_c).fill = manager_section_fill
+                cur_row += 1
 
-            sorted_members = sorted(members, key=ranking_sort_key)
+                cur_row = write_top_card(ws, cur_row, f"Top Performers - {mgr_nm}", mgr_members)
 
-            # Top 3 Performers card at the TOP of the sheet (above the table)
-            eligible_top = [m for m in sorted_members if m.get("calc_avg_score", -1.0) >= 0]
-            top_3 = eligible_top[:3]
-            if top_3:
-                start_card_row = 4
-                ws.row_dimensions[start_card_row].height = 24
-                ws.merge_cells(start_row=start_card_row, start_column=2, end_row=start_card_row, end_column=4)
-                hdr_cell = ws.cell(start_card_row, 2, f"Top Performers - {t_name}")
-                hdr_cell.fill = top_perf_header_fill
-                hdr_cell.font = top_perf_header_font
-                hdr_cell.alignment = left_align
+                hdr_row = cur_row
+                next_row, mgr_avgs, mgr_present, mgr_absent = write_member_table(ws, hdr_row, mgr_members)
+                if first_table is None:
+                    first_table = (hdr_row, max(next_row - 1, hdr_row + 1))
 
-                for col_c in range(2, 5):
-                    c = ws.cell(start_card_row, col_c)
-                    c.border = top_perf_box_border
-                    c.fill = top_perf_header_fill
+                write_total_row(ws, next_row, f"MANAGER TOTAL ({mgr_nm})", len(mgr_members), mgr_avgs, mgr_present, mgr_absent)
+                team_averages.extend(mgr_avgs)
+                team_present += mgr_present
+                team_absent += mgr_absent
+                cur_row = next_row + 3  # two blank rows between manager blocks
 
-                medals = ["🥇 1.", "🥈 2.", "🥉 3."]
-                rank_fonts = [top_perf_rank1_font, top_perf_rank2_font, top_perf_rank3_font]
+            # Team total at the bottom
+            write_total_row(ws, cur_row, f"TEAM TOTAL — {t_name}", len(all_team_members), team_averages, team_present, team_absent)
 
-                for r_i, tm in enumerate(top_3):
-                    cur_card_row = start_card_row + 1 + r_i
-                    ws.row_dimensions[cur_card_row].height = 20
-
-                    c_medal = ws.cell(cur_card_row, 2, medals[r_i])
-                    c_medal.font = rank_fonts[r_i]
-                    c_medal.alignment = Alignment(horizontal="center", vertical="center")
-                    c_medal.border = top_perf_box_border
-
-                    c_name = ws.cell(cur_card_row, 3, tm["name"])
-                    c_name.font = top_perf_regular_font
-                    c_name.alignment = left_align
-                    c_name.border = top_perf_box_border
-
-                    c_sc = ws.cell(cur_card_row, 4, f"Score: {round(tm['calc_avg_score'], 2)}%")
-                    c_sc.font = top_perf_score_font
-                    c_sc.alignment = Alignment(horizontal="center", vertical="center")
-                    c_sc.border = top_perf_box_border
-
-                team_table_hdr_row = start_card_row + len(top_3) + 2
-                ws.row_dimensions[team_table_hdr_row - 1].height = 10
-            else:
-                team_table_hdr_row = 4
-
-            # Table Headers
-            ws.row_dimensions[team_table_hdr_row].height = 28
-            for c_idx, h_text in enumerate(headers, 1):
-                cell = ws.cell(team_table_hdr_row, c_idx, h_text)
-                cell.fill = teal_header_fill
-                cell.font = header_font
-                cell.border = data_border
-                cell.alignment = center_align
-
-            all_emp_averages = []
-            total_present = 0.0
-            total_absent = 0.0
-
-            row_idx = team_table_hdr_row + 1
-            for s_idx, emp in enumerate(sorted_members, 1):
-                ws.row_dimensions[row_idx].height = 20
-                is_zebra = (row_idx % 2 == 1)
-                row_fill = zebra_fill if is_zebra else None
-
-                # Base fields (S.No, Department, Team, Emp Code, Name Of the Employee)
-                c_sno = ws.cell(row_idx, 1, s_idx)
-                c_dept = ws.cell(row_idx, 2, emp["dept"])
-                c_team = ws.cell(row_idx, 3, emp["team"])
-                c_code = ws.cell(row_idx, 4, emp["code"])
-                c_name = ws.cell(row_idx, 5, emp["name"])
-
-                c_sno.alignment = center_align
-                c_code.alignment = center_align
-                c_dept.alignment = left_align
-                c_team.alignment = left_align
-                c_name.alignment = left_align
-
-                for c in [c_sno, c_dept, c_team, c_code, c_name]:
-                    c.font = regular_font
-                    c.border = data_border
-                    if row_fill:
-                        c.fill = row_fill
-
-                # Date score cells (Starting from column 6)
-                numeric_scores = []
-                for d_idx, d_str in enumerate(date_cols, 6):
-                    val = emp["daily_scores"].get(d_str, "")
-                    cell = ws.cell(row_idx, d_idx)
-                    cell.border = data_border
-
-                    # Check attendance and calendar status for this date
-                    dt_obj = None
-                    try:
-                        dt_obj = date.fromisoformat(d_str)
-                    except Exception:
-                        pass
-
-                    is_wkoff = is_date_week_off(dt_obj) if dt_obj else False
-                    is_hldy = (dt_obj in holiday_dates) if dt_obj else False
-                    att_status = (emp.get("daily_att_status") or {}).get(d_str)
-
-                    # Non-working days and absences have HIGHEST visual priority unless employee checked in & out on that day
-                    worked_on_day = d_str in (emp.get("worked_dates") or set())
-                    if is_hldy and not worked_on_day:
-                        cell.value = "Holiday"
-                        cell.fill = weekoff_fill
-                        cell.font = weekoff_font
-                        cell.alignment = center_align
-                    elif is_wkoff and not worked_on_day:
-                        cell.value = "Week Off"
-                        cell.fill = weekoff_fill
-                        cell.font = weekoff_font
-                        cell.alignment = center_align
-                    elif att_status == "Leave" and not worked_on_day:
-                        cell.value = "Leave"
-                        cell.fill = leave_fill
-                        cell.font = leave_font
-                        cell.alignment = center_align
-                    elif att_status == "Absent" and not worked_on_day:
-                        cell.value = "Absent"
-                        cell.fill = absent_fill
-                        cell.font = absent_font
-                        cell.alignment = center_align
-                    elif isinstance(val, (int, float)):
-                        cell.value = float(val)
-                        cell.font = regular_font
-                        cell.alignment = center_align
-                        cell.number_format = "0.00"
-                        if row_fill:
-                            cell.fill = row_fill
-                        numeric_scores.append(float(val))
-                    elif val == "Approval needed":
-                        cell.value = "Approval needed"
-                        cell.fill = approval_fill
-                        cell.font = approval_font
-                        cell.alignment = center_align
-                    elif val == "Not Filled":
-                        cell.value = "Not Filled"
-                        cell.fill = not_filled_fill
-                        cell.font = not_filled_font
-                        cell.alignment = center_align
-                    else:
-                        cell.value = ""
-                        cell.font = regular_font
-                        cell.alignment = center_align
-                        if row_fill:
-                            cell.fill = row_fill
-
-                # Average Score Column (Column 5 + len(date_cols) + 1)
-                avg_col_idx = 5 + len(date_cols) + 1
-                avg_cell = ws.cell(row_idx, avg_col_idx)
-                avg_cell.border = data_border
-                if row_fill:
-                    avg_cell.fill = row_fill
-
-                # Calculate effective working days for this employee (standard + extra worked holidays/weekoffs - up to 1.0 excused approved leave)
-                extra_worked_days = sum(
-                    1 for d_str in (emp.get("worked_dates") or set())
-                    if d_str in date_cols and (
-                        (lambda dt_v: is_date_week_off(dt_v) or dt_v in holiday_dates)(date.fromisoformat(d_str))
-                    )
-                )
-                excused_leave = min(1.0, float(emp.get("approved_leave_days", 0.0) or 0.0))
-                emp_working_days = max(1.0, float(standard_working_days) + extra_worked_days - excused_leave)
-
-                if numeric_scores:
-                    emp_avg = round(sum(numeric_scores) / emp_working_days, 2)
-                    avg_cell.value = f"{emp_avg}%"
-                    avg_cell.font = score_bold_font
-                    avg_cell.alignment = center_align
-                    all_emp_averages.append(emp_avg)
-                else:
-                    avg_cell.value = "—"
-                    avg_cell.font = regular_font
-                    avg_cell.alignment = center_align
-
-                # Working Days Column (Company total standard working days for the period)
-                work_col_idx = avg_col_idx + 1
-                work_cell = ws.cell(row_idx, work_col_idx, standard_working_days)
-                work_cell.font = regular_font
-                work_cell.border = data_border
-                work_cell.alignment = center_align
-                if row_fill:
-                    work_cell.fill = row_fill
-
-                # Present Days Column
-                pres_col_idx = work_col_idx + 1
-                pres_cell = ws.cell(row_idx, pres_col_idx, round(emp["present_days"], 1))
-                pres_cell.font = regular_font
-                pres_cell.border = data_border
-                pres_cell.alignment = center_align
-                if row_fill:
-                    pres_cell.fill = row_fill
-                total_present += emp["present_days"]
-
-                # Absent Days Column
-                abs_col_idx = pres_col_idx + 1
-                abs_cell = ws.cell(row_idx, abs_col_idx, round(emp["absent_days"], 1))
-                abs_cell.font = regular_font
-                abs_cell.border = data_border
-                abs_cell.alignment = center_align
-                if row_fill:
-                    abs_cell.fill = row_fill
-                total_absent += emp["absent_days"]
-
-                row_idx += 1
-
-            # Team Total Summary Row at bottom
-            tot_row_idx = row_idx
-            ws.row_dimensions[tot_row_idx].height = 24
-            team_avg = f"{round(sum(all_emp_averages) / len(all_emp_averages), 1)}%" if all_emp_averages else "—"
-
-            tot_vals = ["", "", "TEAM TOTAL", "", f"{len(sorted_members)} Members"] + ["" for _ in date_cols] + [team_avg, standard_working_days, round(total_present, 1), round(total_absent, 1)]
-            for col_i, v in enumerate(tot_vals, 1):
-                cell = ws.cell(tot_row_idx, col_i, v)
-                cell.fill = teal_total_fill
-                cell.font = total_font
-                cell.border = total_border
-                if col_i in [3, 5]:
-                    cell.alignment = left_align
-                else:
-                    cell.alignment = center_align
-
-            # Column dimensions autofit
+            # Column widths
             for col in ws.columns:
                 max_len = 0
                 col_letter = get_column_letter(col[0].column)
                 for cell in col:
-                    v_str = str(cell.value or "")
-                    max_len = max(max_len, len(v_str))
+                    max_len = max(max_len, len(str(cell.value or "")))
                 ws.column_dimensions[col_letter].width = max(max_len + 3, 12)
-
             ws.column_dimensions["A"].width = 7
             ws.column_dimensions["D"].width = 12
             ws.column_dimensions["E"].width = 24
 
-            ws.freeze_panes = f"F{team_table_hdr_row + 1}"
-            # Enable Excel dropdown filter on table headers
-            last_member_row = max(row_idx - 1, team_table_hdr_row + 1)
-            last_hdr_letter = get_column_letter(len(headers))
-            ws.auto_filter.ref = f"A{team_table_hdr_row}:{last_hdr_letter}{last_member_row}" 
+            # Freeze the employee columns only (rows vary per manager block)
+            ws.freeze_panes = "F1"
+            # Excel allows one auto-filter per sheet: apply it to the first manager table
+            if first_table:
+                ws.auto_filter.ref = f"A{first_table[0]}:{get_column_letter(len(headers))}{first_table[1]}"
 
         # openpyxl cannot save a workbook with no sheets (e.g. no team matched the filters)
         if not wb.sheetnames:
