@@ -172,15 +172,15 @@ def calculate_evaluation_working_days(employee_id: str, from_date: date, to_date
         joining_date = getattr(emp, "joining_date", None) if emp else None
 
         # Fetch holidays
-        holidays = {h.holiday_date for h in Holiday.query.filter(
-            Holiday.holiday_date >= from_date,
-            Holiday.holiday_date <= to_date
-        ).all()}
+        holidays = {h.date for h in Holiday.query.filter(
+            Holiday.date >= from_date,
+            Holiday.date <= to_date
+        ).all() if getattr(h, "is_published", True)}
 
         # Fetch overrides
-        overrides = {o.override_date: o.override_type for o in HolidayOverride.query.filter(
-            HolidayOverride.override_date >= from_date,
-            HolidayOverride.override_date <= to_date
+        overrides = {o.date: o.override_type for o in HolidayOverride.query.filter(
+            HolidayOverride.date >= from_date,
+            HolidayOverride.date <= to_date
         ).all()}
 
         # Fetch approved leaves covering the period
@@ -195,6 +195,21 @@ def calculate_evaluation_working_days(employee_id: str, from_date: date, to_date
             LeaveRequest.to_date >= from_date
         ).all()
 
+        # Fetch attendance records where employee actually checked in & checked out (even on holiday/weekoff/leave)
+        worked_dates = set()
+        if emp and emp.user_id:
+            from models.attendance import Attendance
+            att_rows = Attendance.query.filter(
+                Attendance.user_id == emp.user_id,
+                Attendance.attendance_date >= from_date,
+                Attendance.attendance_date <= to_date
+            ).all()
+            for a in att_rows:
+                has_web = bool(a.check_in and a.check_out)
+                has_card = bool(a.card_check_in and a.card_check_out)
+                if has_web or has_card:
+                    worked_dates.add(a.attendance_date)
+
         total_days = (to_date - from_date).days + 1
         scheduled_working_days = 0
         holiday_count = 0
@@ -203,6 +218,11 @@ def calculate_evaluation_working_days(employee_id: str, from_date: date, to_date
         curr = from_date
         while curr <= to_date:
             if joining_date and curr < joining_date:
+                curr += timedelta(days=1)
+                continue
+
+            if curr in worked_dates:
+                scheduled_working_days += 1
                 curr += timedelta(days=1)
                 continue
 

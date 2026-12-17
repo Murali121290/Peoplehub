@@ -791,7 +791,8 @@ const PayrollPage: React.FC = () => {
             >
               <option value="">-- Choose Employee --</option>
               {employees.map(e => (
-                <option key={e.id} value={e.id}>{e.first_name} {e.last_name} ({e.employee_id})</option>
+                // Use strictly company employee_id (no e.id fallback) because GET/PATCH /employees/:id resolves employee_id first.
+                <option key={e.id} value={e.employee_id || ""} disabled={!e.employee_id}>{e.first_name} {e.last_name} ({e.employee_id})</option>
               ))}
             </select>
           </div>
@@ -1012,7 +1013,9 @@ const PayrollPage: React.FC = () => {
                         <td className="p-3 text-center">
                           <Button
                             onClick={() => {
-                              handleSetupEmployeeChange(String(emp.id));
+                              // Pass strictly company employee_id (no emp.id fallback) so GET/PATCH /employees/:id targets the right employee.
+                              if (!emp.employee_id) return;
+                              handleSetupEmployeeChange(String(emp.employee_id));
                               window.scrollTo({ top: 0, behavior: "smooth" });
                             }}
                             variant="outline"

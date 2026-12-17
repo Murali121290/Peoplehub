@@ -143,16 +143,15 @@ const BirthdayModal: React.FC<BirthdayModalProps> = ({
       .map((e) => ({ ...e, eventType: "anniversary" })),
   ].filter((emp) => {
     const isSelf =
-      (currentEmpId && Number(emp.id) === Number(currentEmpId)) ||
-      (currentEmpId && Number(emp.employee_id) === Number(currentEmpId)) ||
+      (currentEmpId && String(emp.employee_id) === String(currentEmpId)) ||
       (currentUserId && Number(emp.user_id) === Number(currentUserId));
 
-    return !isSelf && !emp.wished && !wishedEmpKeys.includes(`${emp.eventType}-${emp.id}`);
+    return !isSelf && !emp.wished && !wishedEmpKeys.includes(`${emp.eventType}-${emp.employee_id}`);
   });
 
   if (isMyBirthday) {
     const myEmployeeData = birthdayEmployees.find((emp) => Number(emp.user_id) === Number(user?.id)) || currentEmployee;
-    const imageId = myEmployeeData?.id || localStorage.getItem("employee_id");
+    const imageId = myEmployeeData?.employee_id || localStorage.getItem("employee_id");
 
     return (
       <div className="fixed inset-0 z-[9999] bg-[linear-gradient(135deg,#d3d6ea_0%,#b8bcdb_45%,#9ea5d0_100%)] overflow-y-auto overflow-x-hidden animate-bg">
@@ -413,7 +412,7 @@ const BirthdayModal: React.FC<BirthdayModalProps> = ({
           <div className="p-6 space-y-5">
             <div className="flex items-center gap-4 border-b border-gray-100 pb-4">
               <img
-                src={`${BASE_URL}/employees/image/${selectedEmpForWish.id}`}
+                src={`${BASE_URL}/employees/image/${selectedEmpForWish.employee_id}`}
                 alt={selectedEmpForWish.first_name}
                 className="w-14 h-14 rounded-full object-cover border border-gray-200"
                 onError={(e) => {
@@ -486,7 +485,7 @@ const BirthdayModal: React.FC<BirthdayModalProps> = ({
                     } else {
                       await onSendWish(selectedEmpForWish, wishMessage);
                     }
-                    const wishedKey = `${selectedEmpForWish.eventType}-${selectedEmpForWish.id}`;
+                    const wishedKey = `${selectedEmpForWish.eventType}-${selectedEmpForWish.employee_id}`;
                     setWishedEmpKeys((prev) => [...prev, wishedKey]);
                     setSelectedEmpForWish(null);
                     setWishMessage("");
@@ -521,11 +520,11 @@ const BirthdayModal: React.FC<BirthdayModalProps> = ({
               const isAnniv = emp.eventType === "anniversary";
               return (
                 <div
-                  key={`${emp.eventType}-${emp.id}`}
+                  key={`${emp.eventType}-${emp.employee_id}`}
                   className="flex items-center gap-4 p-4 rounded-xl bg-primary-50/20 border border-primary-100/50 hover:bg-primary-50/40 transition-colors"
                 >
                   <img
-                    src={`${BASE_URL}/employees/image/${emp.id}`}
+                    src={`${BASE_URL}/employees/image/${emp.employee_id}`}
                     alt={emp.first_name}
                     className="w-16 h-16 rounded-full object-cover border border-primary-200 shadow-sm"
                     onError={(e) => {

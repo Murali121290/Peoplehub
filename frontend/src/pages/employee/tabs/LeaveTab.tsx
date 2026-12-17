@@ -169,8 +169,8 @@ const LeaveTab: React.FC<LeaveTabProps> = ({
     try {
       const resPolicies = await axios.get(`${BASE_URL}/leaves/policies`);
       setLeavePolicies(resPolicies.data);
-      if (currentEmployee?.id) {
-        const resBalances = await axios.get(`${BASE_URL}/leaves/balances/${currentEmployee.id}`);
+      if (currentEmployee?.employee_id) {
+        const resBalances = await axios.get(`${BASE_URL}/leaves/balances/${currentEmployee.employee_id}`);
         setEmployeeBalances(resBalances.data);
       }
     } catch (err) {

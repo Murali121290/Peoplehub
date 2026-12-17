@@ -90,7 +90,10 @@ const ShiftTab: React.FC<ShiftTabProps> = ({
       .then((res) => res.json())
       .then((data) => {
         if (Array.isArray(data) && data.length > 0) {
-          setShiftOptions(data.filter((s: string) => s.toUpperCase() !== "WFH" && s.toLowerCase() !== "work from home"));
+          setShiftOptions(data.filter((s: string) => {
+            const up = s.toUpperCase();
+            return up !== "WFH" && up !== "WORK FROM HOME" && !up.includes("ODW") && !up.includes("WAGES");
+          }));
         }
       })
       .catch((err) => console.error("Failed to load shift options", err));

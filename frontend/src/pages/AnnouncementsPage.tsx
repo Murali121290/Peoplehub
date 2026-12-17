@@ -1788,6 +1788,7 @@ const AnnouncementsPage = () => {
                                           let isMatch = false;
                                           let uName = `User #${uId}`;
                                           let uImg = "";
+                                          let empCode = "";
 
                                           if (typeof vVal === "object" && vVal !== null) {
                                             const opts = Array.isArray(vVal.option_index) ? vVal.option_index : [vVal.option_index];
@@ -1795,6 +1796,7 @@ const AnnouncementsPage = () => {
                                               isMatch = true;
                                               uName = vVal.user_name || uName;
                                               uImg = vVal.profile_image || "";
+                                              empCode = vVal.employee_code || "";
                                             }
                                           } else {
                                             const opts = Array.isArray(vVal) ? vVal : [vVal];
@@ -1804,7 +1806,7 @@ const AnnouncementsPage = () => {
                                           }
 
                                           if (isMatch) {
-                                            votersForOption.push({ userId: uId, name: uName, profileImage: uImg });
+                                            votersForOption.push({ userId: uId, employeeCode: empCode, name: uName, profileImage: uImg });
                                           }
                                         });
 
@@ -1870,7 +1872,8 @@ const AnnouncementsPage = () => {
                                                       {votersForOption.slice(0, 4).map((voter, vIdx) => (
                                                         <img
                                                           key={vIdx}
-                                                          src={getProfileImageUrl(voter.profileImage, voter.userId)}
+                                                          // Use employeeCode (company employee_id), not userId, for /employees/image/:id.
+                                                          src={getProfileImageUrl(voter.profileImage, voter.employeeCode)}
                                                           alt={voter.name}
                                                           className="inline-block h-5 w-5 rounded-full ring-1 ring-white object-cover shadow-2xs"
                                                           onError={(e) => {
@@ -1912,7 +1915,8 @@ const AnnouncementsPage = () => {
                                                             >
                                                               {v.profileImage ? (
                                                                 <img
-                                                                  src={getProfileImageUrl(v.profileImage, v.userId)}
+                                                                  // Use employeeCode (company employee_id), not userId, for /employees/image/:id.
+                                                                  src={getProfileImageUrl(v.profileImage, v.employeeCode)}
                                                                   className="w-5 h-5 rounded-full object-cover shrink-0 border border-neutral-600"
                                                                   alt={v.name}
                                                                   onError={(e) => {
@@ -2158,7 +2162,8 @@ const AnnouncementsPage = () => {
                         <div key={b.id} className="rounded-xl bg-neutral-50 p-4 hover:bg-neutral-100 transition-colors">
                           <div className="flex flex-col items-center text-center gap-2.5">
                             {b.profile_image ? (
-                              <img src={getProfileImageUrl(b.profile_image, b.id)} alt={b.first_name} className="w-[150px] h-[150px] rounded-full object-cover flex-shrink-0 shadow-sm border border-neutral-100" />
+                              // Use company employee_id (not b.id) so /employees/image/:id loads the right person's photo.
+                              <img src={getProfileImageUrl(b.profile_image, b.employee_id)} alt={b.first_name} className="w-[150px] h-[150px] rounded-full object-cover flex-shrink-0 shadow-sm border border-neutral-100" />
                             ) : (
                               <div className="w-20 h-20 rounded-full bg-gradient-to-br from-primary-400 to-primary-600 text-white flex items-center justify-center font-bold text-2xl flex-shrink-0 shadow-sm">
                                 {b.first_name?.[0]}
@@ -2196,7 +2201,8 @@ const AnnouncementsPage = () => {
                         <div key={a.id} className="rounded-xl bg-neutral-50 p-4 hover:bg-neutral-100 transition-colors">
                           <div className="flex flex-col items-center text-center gap-2.5">
                             {a.profile_image ? (
-                              <img src={getProfileImageUrl(a.profile_image, a.id)} alt={a.first_name} className="w-20 h-20 rounded-full object-cover flex-shrink-0 shadow-sm border border-neutral-100" />
+                              // Use company employee_id (not a.id) so /employees/image/:id loads the right person's photo.
+                              <img src={getProfileImageUrl(a.profile_image, a.employee_id)} alt={a.first_name} className="w-20 h-20 rounded-full object-cover flex-shrink-0 shadow-sm border border-neutral-100" />
                             ) : (
                               <div className="w-20 h-20 rounded-full bg-gradient-to-br from-amber-400 to-amber-600 text-white flex items-center justify-center font-bold text-2xl flex-shrink-0 shadow-sm">
                                 {a.first_name?.[0]}

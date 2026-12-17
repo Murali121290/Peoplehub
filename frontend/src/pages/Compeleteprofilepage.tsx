@@ -179,7 +179,8 @@ const Completeprofilepage = () => {
         const data = await res.json();
         setEmployeeInfo(data);
         if (data.profile_image) {
-          setProfilePreview(getProfileImageUrl(data.profile_image, data.id));
+          // Pass only company employee_id; if missing, getProfileImageUrl returns /default-avatar.png instead of risking a collision with data.id.
+          setProfilePreview(getProfileImageUrl(data.profile_image, data.employee_id));
         }
         setFormData((prev) => ({
           ...prev,

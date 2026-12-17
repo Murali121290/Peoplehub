@@ -71,6 +71,7 @@ const DEFAULT_NEW_EMP = {
   designation: "",
   role: "",
   reporting_manager: "",
+  reporting_manager_id: "",
   joining_date: "",
   salary: "",
   shift_timing: "",
@@ -168,7 +169,7 @@ export default function HRAdminDashboard() {
   const [isResetting, setIsResetting] = useState(false);
   const [isActionLoading, setIsActionLoading] = useState(false);
   const [detailedEditOpen, setDetailedEditOpen] = useState(false);
-  const [detailedEditEmployeeId, setDetailedEditEmployeeId] = useState<number | null>(null);
+  const [detailedEditEmployeeId, setDetailedEditEmployeeId] = useState<string | number | null>(null);
   const [isEmployeesLoading, setIsEmployeesLoading] = useState(false);
 
   // --- API Calls ---
@@ -605,6 +606,7 @@ export default function HRAdminDashboard() {
       formData.append("role_id", String(newEmp.role_id || ""));
 
       formData.append("reporting_manager", newEmp.reporting_manager);
+      formData.append("reporting_manager_id", newEmp.reporting_manager_id || "");
 
       formData.append("company_email", newEmp.company_email);
       formData.append("password", newEmp.password);
@@ -627,7 +629,7 @@ export default function HRAdminDashboard() {
       // Determine method and URL based on edit mode
       const method = isEditMode ? "PATCH" : "POST";
       const url = isEditMode
-        ? `${BASE_URL}/employees/${newEmp.id}`
+        ? `${BASE_URL}/employees/${newEmp.employee_id}`
         : `${BASE_URL}/employees/`;
 
       const token = localStorage.getItem("token");
@@ -674,7 +676,7 @@ export default function HRAdminDashboard() {
     setIsActionLoading(true);
     try {
       const token = localStorage.getItem("token");
-      const response = await fetch(`${BASE_URL}/employees/${employee.id}`, {
+      const response = await fetch(`${BASE_URL}/employees/${employee.employee_id}`, {
         headers: token ? { Authorization: `Bearer ${token}` } : {},
       });
       const fullEmployee = await response.json();
@@ -716,6 +718,7 @@ export default function HRAdminDashboard() {
         role: fullEmployee.designation ?? "",
         role_id: fullEmployee.role_id ?? "",
         reporting_manager: resolvedManager,
+        reporting_manager_id: fullEmployee.reporting_manager_id ?? "",
         access_level: fullEmployee.access_level ?? "",
         shift_timing: (fullEmployee.shift_timing ?? "").toUpperCase() === "WFH" ? "General Shift" : (fullEmployee.shift_timing ?? ""),
         work_mode: (fullEmployee.shift_timing ?? "").toUpperCase() === "WFH" ? "WFH" : (fullEmployee.work_mode ?? "Office"),
@@ -735,8 +738,8 @@ export default function HRAdminDashboard() {
   };
 
   const handleEditDetailedProfile = (employee: any) => {
-    if (employee && employee.id) {
-      setDetailedEditEmployeeId(employee.id);
+    if (employee && employee.employee_id) {
+      setDetailedEditEmployeeId(employee.employee_id);
       setDetailedEditOpen(true);
     }
   };
@@ -747,7 +750,7 @@ export default function HRAdminDashboard() {
     try {
       const token = localStorage.getItem("token");
       const response = await fetch(
-        `${BASE_URL}/employees/${currentEmployee.id}`,
+        `${BASE_URL}/employees/${currentEmployee.employee_id}`,
         {
           method: "PATCH",
           headers: { 

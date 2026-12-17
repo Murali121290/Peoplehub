@@ -235,8 +235,6 @@ def apply_leave():
 
             # Deduct pending leave requests of the same type to get effective balance
             emp_ids = [str(employee.employee_id)]
-            if employee and employee.id:
-                emp_ids.append(str(employee.id))
 
             pending_leaves = LeaveRequest.query.filter(
                 LeaveRequest.employee_id.in_(emp_ids),
@@ -282,8 +280,6 @@ def apply_leave():
 
             # Block duplicate Pending or Approved permission on same day
             _perm_emp_ids = [str(employee.employee_id)]
-            if employee and employee.id:
-                _perm_emp_ids.append(str(employee.id))
 
             existing_perm_same_day = LeaveRequest.query.filter(
                 LeaveRequest.employee_id.in_(_perm_emp_ids),
@@ -310,8 +306,6 @@ def apply_leave():
 
             # Query all existing permission requests in this cycle (Approved and Pending)
             emp_ids = [str(employee.employee_id)]
-            if employee and employee.id:
-                emp_ids.append(str(employee.id))
 
             existing_perms = LeaveRequest.query.filter(
                 LeaveRequest.employee_id.in_(emp_ids),
@@ -462,8 +456,6 @@ def approve_leave(leave_id):
             # Safeguard: Verify that total approved permissions in this cycle don't exceed 2.0 hours
             cycle_start, cycle_end = get_permission_cycle_range(leave.permission_date)
             emp_ids = [str(employee.employee_id)]
-            if employee.id:
-                emp_ids.append(str(employee.id))
 
             other_approved = LeaveRequest.query.filter(
                 LeaveRequest.employee_id.in_(emp_ids),
@@ -2108,7 +2100,10 @@ def delete_leave_policy(policy_id):
 def get_employee_balances(employee_id):
     try:
         from models.leave import EmployeeLeaveBalance
-        balances = EmployeeLeaveBalance.query.filter_by(employee_id=employee_id).all()
+        from models.employee import Employee
+        emp = Employee.query.filter_by(employee_id=str(employee_id)).first() or Employee.query.get(employee_id)
+        target_emp_pk = emp.id if emp else employee_id
+        balances = EmployeeLeaveBalance.query.filter_by(employee_id=target_emp_pk).all()
         
         # Clean up duplicates in database if they exist
         seen_types = {}
@@ -2133,12 +2128,10 @@ def get_employee_balances(employee_id):
                 db.session.delete(dup)
             db.session.commit()
             # Reload balances after deduplication
-            balances = EmployeeLeaveBalance.query.filter_by(employee_id=employee_id).all()
+            balances = EmployeeLeaveBalance.query.filter_by(employee_id=target_emp_pk).all()
 
         if not balances:
             from models.leave import LeavePolicy
-            from models.employee import Employee
-            emp = Employee.query.get(employee_id)
             if emp:
                 policies = LeavePolicy.query.all()
                 for pol in policies:
@@ -2174,18 +2167,21 @@ def get_employee_balances(employee_id):
 def update_employee_balances(employee_id):
     try:
         from models.leave import EmployeeLeaveBalance
+        from models.employee import Employee
+        emp = Employee.query.filter_by(employee_id=str(employee_id)).first() or Employee.query.get(employee_id)
+        target_emp_pk = emp.id if emp else employee_id
         data = request.get_json()
         
         for leave_type, available in data.items():
             balance = EmployeeLeaveBalance.query.filter_by(
-                employee_id=employee_id,
+                employee_id=target_emp_pk,
                 leave_type=leave_type
             ).first()
             if balance:
                 balance.available = float(available)
             else:
                 balance = EmployeeLeaveBalance(
-                    employee_id=employee_id,
+                    employee_id=target_emp_pk,
                     leave_type=leave_type,
                     available=float(available)
                 )

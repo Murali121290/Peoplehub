@@ -9,6 +9,7 @@ import { BookLoader } from "../../components/ui/Spinner";
 import { formatDateStr } from "../../utils/date";
 import { generateFinancialYears, generateCyclesForYear, getCurrentCycleValue } from "../../utils/cycle";
 import { Modal, ConfirmDialog } from "../../components/ui/Modal";
+import { getRecursiveReportingIdentifiers, isRequestUnderManager } from "../../utils/reportingUtils";
 
 const BASE_URL = `${API_URL}/api`;
 
@@ -198,73 +199,18 @@ const LeaveApprovalPage: React.FC = () => {
     fetchLeaves();
   }, []);
 
-  const checkManagerMatch = (reportingManager: string | null | undefined, managerFullName: string | null | undefined) => {
-    if (!reportingManager || !managerFullName) return false;
-    const repManagerClean = reportingManager.replace(/\s+/g, " ").trim().toLowerCase();
-    const managerName = managerFullName.replace(/\s+/g, " ").trim().toLowerCase();
-
-    if (repManagerClean === managerName) return true;
-
-    const repManagerParts = repManagerClean.split(/\s+/);
-    const loggedManagerParts = managerName.split(/\s+/);
-
-    if (repManagerParts.length === 1 && loggedManagerParts.length > 0) {
-      if (loggedManagerParts[0] === repManagerParts[0]) return true;
-    }
-
-    if (loggedManagerParts.length === 1 && repManagerParts.length > 0) {
-      if (repManagerParts[0] === loggedManagerParts[0]) return true;
-    }
-
-    return false;
-  };
-
-  const getRecursiveReportingIdentifiers = (managerFullName: string, employeesList: any[]) => {
-    const allowed = new Set<string>();
-    if (!managerFullName || !employeesList.length) return allowed;
-
-    const queue: string[] = [managerFullName];
-    const visitedManagers = new Set<string>([managerFullName.trim().toLowerCase()]);
-
-    while (queue.length > 0) {
-      const currentMgr = queue.shift()!;
-      for (const emp of employeesList) {
-        if (checkManagerMatch(emp.reporting_manager, currentMgr)) {
-          const empFullName = `${emp.first_name || ""} ${emp.last_name || ""}`.trim() || emp.name || "";
-
-          if (emp.employee_id) allowed.add(String(emp.employee_id).toLowerCase());
-          if (empFullName) allowed.add(empFullName.toLowerCase());
-
-          const empFullNameClean = empFullName.toLowerCase();
-          if (empFullNameClean && !visitedManagers.has(empFullNameClean)) {
-            visitedManagers.add(empFullNameClean);
-            queue.push(empFullName);
-          }
-        }
-      }
-    }
-
-    return allowed;
-  };
-
   const reportingIdentifiers = useMemo(() => {
     if (!user?.full_name || user?.access_level?.toLowerCase() === "admin") return new Set<string>();
-    return getRecursiveReportingIdentifiers(user.full_name, employees);
-  }, [user?.full_name, user?.access_level, employees]);
+    return getRecursiveReportingIdentifiers(user.full_name, employees, user.employee_id);
+  }, [user?.full_name, user?.employee_id, user?.access_level, employees]);
 
   const approvalLeaves = leaveRequests.filter((l: any) => {
     if (l.request_type === "Permission") return false;
 
     const isAdmin = user?.access_level?.toLowerCase() === "admin" || user?.access_level?.toLowerCase() === "hr";
-    const isDirectManager = checkManagerMatch(l.reporting_manager, user?.full_name) ||
-      checkManagerMatch(l.handover_to, user?.full_name);
-
-    const isRecursiveReport = (
-      (l.employee_id && reportingIdentifiers.has(String(l.employee_id).toLowerCase())) ||
-      (l.employee_name && reportingIdentifiers.has(String(l.employee_name).trim().toLowerCase()))
-    );
-
-    const isAuthorizedManager = isAdmin || isDirectManager || isRecursiveReport;
+    const isAuthorizedManager =
+      isAdmin ||
+      isRequestUnderManager(l, user, reportingIdentifiers, employees, { checkHandover: true });
     if (!isAuthorizedManager) return false;
 
     if (statusFilter !== "All" && l.status !== statusFilter) return false;

@@ -160,7 +160,8 @@ const OverviewTab: React.FC<OverviewTabProps> = ({
       <div className="flex-shrink-0">
         <div className="w-10 h-10 rounded-full overflow-hidden border border-gray-200 bg-gray-50">
           <img
-            src={getProfileImageUrl(member.profile_image, member.employee_id || member.id)}
+            // Use strictly company employee_id so /employees/image/:id cannot resolve to another employee's badge ID.
+            src={getProfileImageUrl(member.profile_image, member.employee_id)}
             alt={member.first_name}
             className="w-full h-full object-cover"
             onError={(e) => {

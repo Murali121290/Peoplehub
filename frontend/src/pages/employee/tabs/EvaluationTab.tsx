@@ -106,11 +106,17 @@ import { ConfirmDialog } from '../../../components/ui/Modal/ConfirmDialog';
  * - Low-target KPIs: actual > 0 (delays/misses/escalations occurred).
  * If target is met exactly / standard, remark is optional.
  */
-export const isHoursKpi = (kpi: any): boolean => {
+export const isDecimalAllowedKpi = (kpi: any): boolean => {
   if (!kpi) return false;
   if (typeof kpi === 'string') {
     const s = kpi.toLowerCase();
-    return s.includes('hour') || s.includes('hrs');
+    return (
+      s.includes('hour') ||
+      s.includes('hrs') ||
+      s.includes('attendance') ||
+      s.includes('team support') ||
+      s.includes('initiative')
+    );
   }
   const name = String(kpi?.name || '').toLowerCase();
   const unit = String(kpi?.unit || '').toLowerCase();
@@ -121,9 +127,20 @@ export const isHoursKpi = (kpi: any): boolean => {
     unit.includes('hour') ||
     unit.includes('hrs') ||
     target.includes('hour') ||
-    target.includes('hrs')
+    target.includes('hrs') ||
+    name.includes('attendance') ||
+    unit.includes('attendance') ||
+    target.includes('attendance') ||
+    name.includes('team support') ||
+    unit.includes('team support') ||
+    target.includes('team support') ||
+    name.includes('initiative') ||
+    unit.includes('initiative') ||
+    target.includes('initiative')
   );
 };
+
+export const isHoursKpi = isDecimalAllowedKpi;
 
 export const sanitizeKpiActualValue = (kpi: any, val: string | number): string | number => {
   if (val === '' || val === undefined || val === null) {
@@ -947,6 +964,9 @@ export const EvaluationTab: React.FC = () => {
   const [responses, setResponses] = useState<EvaluationResponse[]>(initialCachedResponses);
   const [dbApprovedLeaves, setDbApprovedLeaves] = useState<any[]>([]);
   const [dbHolidays, setDbHolidays] = useState<any[]>([]);
+  const [dbAttendanceByUserId, setDbAttendanceByUserId] = useState<Record<string, any[]>>({});
+  const [monthlyExcelRankings, setMonthlyExcelRankings] =
+  useState<Record<string, any>>({});
 
   const currentYear = new Date().getFullYear();
   const currentMonth = new Date().getMonth() + 1;
@@ -1008,6 +1028,7 @@ export const EvaluationTab: React.FC = () => {
   // Manager Create & Assign Metrics Modal State
   const [isMgrCreateModalOpen, setIsMgrCreateModalOpen] = useState<boolean>(false);
   const [mgrAssignTeamId, setMgrAssignTeamId] = useState<string>('');
+  const [mgrAssignReportingManager, setMgrAssignReportingManager] = useState<string>('all');
   const [mgrAssignEmpIds, setMgrAssignEmpIds] = useState<string[]>([]);
   const [mgrAssignFormName, setMgrAssignFormName] = useState<string>(`Q${currentQuarter} KPI Assessment - PM Team`);
   const [mgrAssignPeriod, setMgrAssignPeriod] = useState<string>(`Q${currentQuarter} ${currentYear} (${quarterLabel}) - Stage ${currentQuarter}`);
@@ -1162,6 +1183,57 @@ export const EvaluationTab: React.FC = () => {
     }
   };
 
+  const isDateWeekOff = (dt: Date): boolean => {
+    try {
+      const day = dt.getDay();
+      if (day === 0) return true;
+      if (day === 6) {
+        const satCount = Math.ceil(dt.getDate() / 7);
+        return satCount === 2 || satCount === 4;
+      }
+      return false;
+    } catch {
+      return false;
+    }
+  };
+
+  const isDateHoliday = (dateStr: string, holidays: any[] = dbHolidays): boolean => {
+    if (!dateStr) return false;
+    return (holidays || []).some((h: any) => {
+      const hDate = (h.date || h.holiday_date || h.start_date || '').split('T')[0];
+      if (hDate !== dateStr) return false;
+      const holType = String(h.holiday_type || h.type || '').trim().toLowerCase();
+      const holName = String(h.name || h.holiday_name || '').trim().toLowerCase();
+      // Exclude Weekly Offs (Sundays, 2nd/4th Saturdays) - these are Week Offs, not Company Holidays
+      if (holType.includes('weekly off') || holType.includes('week off') || holName.includes('weekly off')) {
+        return false;
+      }
+      return Boolean(h.is_holiday || holType.includes('holiday') || h.holiday_name);
+    });
+  };
+
+  const isDateApprovedLeaveForEmp = (dateStr: string, empCode: string, leaves: any[] = dbApprovedLeaves): boolean => {
+    if (!dateStr || !empCode) return false;
+    const cleanEmp = String(empCode).trim().toLowerCase();
+    return (leaves || []).some((l: any) => {
+      if (l.status !== 'Approved') return false;
+      const lEmp = String(l.employee_id || l.employeeId || l.emp_id || '').trim().toLowerCase();
+      if (lEmp && lEmp !== cleanEmp) return false;
+      // Half-day leave is still a working day: the employee works the other half,
+      // so the E2R daily milestone must stay open.
+      const totalDays = Number(l.total_days ?? l.totalDays ?? l.days);
+      const isHalfDay =
+        (Number.isFinite(totalDays) && totalDays > 0 && totalDays <= 0.5) ||
+        l.is_half_day === true || l.half_day === true ||
+        /half/i.test(String(l.duration || l.leave_duration || l.session || ''));
+      if (isHalfDay) return false;
+      const from = (l.from_date || l.startDate || '').split('T')[0];
+      const to = (l.to_date || l.endDate || l.from_date || '').split('T')[0];
+      if (!from) return false;
+      return dateStr >= from && dateStr <= to;
+    });
+  };
+
   const syncPeriodAndFormName = (
     pType = mgrPeriodType,
     pQuarter = mgrPeriodQuarter,
@@ -1173,10 +1245,15 @@ export const EvaluationTab: React.FC = () => {
     pTeamId = mgrAssignTeamId,
     leavesList = dbApprovedLeaves,
     holidaysList = dbHolidays,
-    pSubFreq = mgrSubFrequency
+    pSubFreq = mgrSubFrequency,
+    pSelectedManager = mgrAssignReportingManager
   ) => {
-    const managerDisplayName = user?.full_name || `${userAny?.first_name || ''} ${userAny?.last_name || ''}`.trim() || 'Manager';
-    const formTeamLabel = pTeamId === 'all_teams' ? `${managerDisplayName}'s Team` : (pTeamId || 'Team');
+    const managerDisplayName = (isHrOrAdmin && pSelectedManager && pSelectedManager !== 'all')
+      ? pSelectedManager
+      : (user?.full_name || `${userAny?.first_name || ''} ${userAny?.last_name || ''}`.trim() || 'Manager');
+    const formTeamLabel = pTeamId === 'all_teams'
+      ? `${managerDisplayName}'s Team`
+      : (pSelectedManager && pSelectedManager !== 'all' ? `${pTeamId} (${managerDisplayName})` : (pTeamId || 'Team'));
 
     let periodStr = '';
     let formTitle = '';
@@ -1275,6 +1352,8 @@ export const EvaluationTab: React.FC = () => {
   const [mgrEditCustomDate, setMgrEditCustomDate] = useState<string>('');
   const [mgrEditMemberFilterTab, setMgrEditMemberFilterTab] = useState<'all' | 'selected' | 'unselected'>('all');
   const [mgrEditMemberSearch, setMgrEditMemberSearch] = useState<string>('');
+  const [mgrEditSelectedManagerName, setMgrEditSelectedManagerName] = useState<string>('all');
+  const [mgrEditSelectedFormTitle, setMgrEditSelectedFormTitle] = useState<string>('all');
 
   // Employee Form State
   const [selectedResponseId, setSelectedResponseId] = useState<string>('');
@@ -1532,15 +1611,30 @@ export const EvaluationTab: React.FC = () => {
   const loadAllData = async (showLoading = false) => {
     if (showLoading) setIsRefreshing(true);
     try {
-      // Secondary leave & holiday data loads concurrently in the background without blocking E2R UI
+      // Secondary leave, holiday & attendance data loads concurrently in the background without blocking E2R UI
+      const loggedInUid = String(user?.id || userId || '').trim();
+      const loggedInEmpCode = String(userId || user?.employee_id || '').trim();
       Promise.all([
         apiService.get('/leaves/').catch(() => ({ data: [] })),
-        apiService.get('/employee/holidays', { params: { month: currentMonth, year: currentYear } }).catch(() => ({ data: {} }))
-      ]).then(([leavesRes, holidaysRes]) => {
+        apiService.get('/employee/holidays', { params: { month: currentMonth, year: currentYear } }).catch(() => ({ data: {} })),
+        loggedInUid
+          ? apiService.get(`/attendance/history/${loggedInUid}`).catch(() => ({ data: [] }))
+          : Promise.resolve({ data: [] })
+      ]).then(([leavesRes, holidaysRes, attRes]) => {
         const allLeaves = Array.isArray(leavesRes?.data) ? leavesRes.data : [];
         const loadedHolidays = Array.isArray(holidaysRes?.data?.current_month_schedule) ? holidaysRes.data.current_month_schedule : [];
+        const loadedAtt = Array.isArray(attRes?.data)
+          ? attRes.data
+          : (Array.isArray(attRes?.data?.attendance) ? attRes.data.attendance : (Array.isArray(attRes?.data?.records) ? attRes.data.records : []));
         setDbApprovedLeaves(allLeaves);
         setDbHolidays(loadedHolidays);
+        if (loggedInUid || loggedInEmpCode) {
+          setDbAttendanceByUserId(prev => ({
+            ...prev,
+            ...(loggedInUid ? { [loggedInUid]: loadedAtt } : {}),
+            ...(loggedInEmpCode ? { [loggedInEmpCode]: loadedAtt } : {}),
+          }));
+        }
       }).catch(() => { });
 
       const [remoteData, emps, tms] = await Promise.all([
@@ -3680,10 +3774,17 @@ export const EvaluationTab: React.FC = () => {
         String(user?.id || '').trim().toLowerCase()
       ].filter(Boolean);
 
-      // Strictly ensure that templates belonging to other managers are never set in this manager's desk
+      // Strictly ensure that templates belonging to other managers are never set in this manager's desk.
+      // If an explicit mgrCode was requested and has its own templates, prefer only that manager's templates.
+      const hasExplicitMgrTemplates = Boolean(
+        mgrCode && rawTemplates.some(t => String(t.manager_id || '').trim().toLowerCase() === cleanCode)
+      );
       const validTemplates: ManagerKpiTemplateRecord[] = rawTemplates.filter(t => {
+        const tMgr = String(t.manager_id || '').trim().toLowerCase();
+        if (hasExplicitMgrTemplates) {
+          return tMgr === cleanCode;
+        }
         if (!t.manager_id || t.manager_id === 'general') return true;
-        const tMgr = String(t.manager_id).trim().toLowerCase();
         return myIdList.includes(tMgr);
       });
 
@@ -3764,6 +3865,7 @@ export const EvaluationTab: React.FC = () => {
     }
     const defaultTeamVal = targetDept || (managerDepartments.length > 1 ? 'all_teams' : (managerDepartments[0] || 'all_teams'));
     setMgrAssignTeamId(defaultTeamVal);
+    setMgrAssignReportingManager('all');
 
     // Reset date fields cleanly
     const todayStr = getLocalTodayDateString();
@@ -3776,7 +3878,7 @@ export const EvaluationTab: React.FC = () => {
     setMgrPeriodType('yearly');
     setMgrSubFrequency('');
     setMgrPeriodYear(currentYear);
-    syncPeriodAndFormName('yearly', currentQuarter, currentYear, currentMonth, week.from, week.to, undefined, defaultTeamVal);
+    syncPeriodAndFormName('yearly', currentQuarter, currentYear, currentMonth, week.from, week.to, undefined, defaultTeamVal, undefined, undefined, '', 'all');
 
     // Asynchronously load manager's saved templates from PostgreSQL DB
     const currentMgrEmpCode = String(myCanonicalCode || currentDbUser?.employee_id || userAny?.employee_id || user?.id || '');
@@ -3796,6 +3898,7 @@ export const EvaluationTab: React.FC = () => {
 
   const handleMgrTeamChange = (newTeamId: string) => {
     setMgrAssignTeamId(newTeamId);
+    setMgrAssignReportingManager('all');
 
     const teamObj = dbTeams.find(t => String(t.id) === String(newTeamId) || String(t.name).toLowerCase() === String(newTeamId).toLowerCase() || t.id === newTeamId || t.name === newTeamId);
     const tIdStr = teamObj?.id ? String(teamObj.id).toLowerCase() : '';
@@ -3833,7 +3936,40 @@ export const EvaluationTab: React.FC = () => {
     });
     setMgrAssignEmpIds(unassignedMembers.map((e: any) => String(e.employee_id || '')).filter(Boolean));
     setMgrCustomizeMembers(false);
-    syncPeriodAndFormName(mgrPeriodType, mgrPeriodQuarter, mgrPeriodYear, mgrPeriodMonth, mgrPeriodFromDate, mgrPeriodToDate, mgrPeriodDueDate, newTeamId);
+    syncPeriodAndFormName(mgrPeriodType, mgrPeriodQuarter, mgrPeriodYear, mgrPeriodMonth, mgrPeriodFromDate, mgrPeriodToDate, mgrPeriodDueDate, newTeamId, undefined, undefined, mgrSubFrequency, 'all');
+  };
+
+  const handleMgrReportingManagerChange = (newMgrName: string) => {
+    setMgrAssignReportingManager(newMgrName);
+
+    const baseTeamMembers = managerAssignableEmployees.filter((e: any) => {
+      if (!isEmployeeActive(e)) return false;
+      if (!isEmpInSelectedTeam(e, mgrAssignTeamId)) return false;
+      if (newMgrName !== 'all') {
+        const empMgr = String(e.reporting_manager || (e as any).reportingManager || '').trim();
+        if (empMgr !== newMgrName) return false;
+      }
+      return true;
+    });
+
+    const unassignedMembers = baseTeamMembers.filter((e: any) => {
+      return !isEmpAlreadyAssignedForPeriod(e) && !getEmpPendingEvaluation(e);
+    });
+    setMgrAssignEmpIds(unassignedMembers.map((e: any) => String(e.employee_id || '')).filter(Boolean));
+    setMgrCustomizeMembers(false);
+    syncPeriodAndFormName(mgrPeriodType, mgrPeriodQuarter, mgrPeriodYear, mgrPeriodMonth, mgrPeriodFromDate, mgrPeriodToDate, mgrPeriodDueDate, mgrAssignTeamId, undefined, undefined, mgrSubFrequency, newMgrName);
+
+    // Reload Step 2 Team Form templates for the selected Reporting Manager (e.g. Rajkumar AR)
+    if (newMgrName && newMgrName !== 'all') {
+      const targetMgrEmp = dbEmployees.find((e: any) =>
+        `${e.first_name || ''} ${e.last_name || ''}`.trim().toLowerCase() === newMgrName.toLowerCase() ||
+        String(e.name || '').trim().toLowerCase() === newMgrName.toLowerCase()
+      );
+      const targetMgrCode = targetMgrEmp ? String(targetMgrEmp.employee_id || '') : '';
+      loadManagerDeskTemplates(targetMgrCode || undefined, mgrAssignTeamId);
+    } else {
+      loadManagerDeskTemplates(undefined, mgrAssignTeamId);
+    }
   };
 
   const handleSelectTemplate = (targetKey: string) => {
@@ -4362,7 +4498,25 @@ export const EvaluationTab: React.FC = () => {
       const selectedTeamName = mgrAssignTeamId === 'all_teams'
         ? (managerDepartments.join(', ') || 'All Direct Reports')
         : mgrAssignTeamId;
-      const currentMgrName = `${user?.full_name || userAny?.first_name || ''} ${userAny?.last_name || ''}`.trim() || 'Reporting Manager';
+
+      // If HR selected a specific reporting manager, resolve that manager's name and ID
+      let assignedManagerName = `${user?.full_name || userAny?.first_name || ''} ${userAny?.last_name || ''}`.trim() || 'Reporting Manager';
+      let assignedManagerId = String(myCanonicalCode || currentDbUser?.employee_id || userAny?.employee_id || user?.employee_id || '');
+
+      if (isHrOrAdmin && mgrAssignReportingManager && mgrAssignReportingManager !== 'all') {
+        assignedManagerName = mgrAssignReportingManager;
+        const matchedMgrEmp = dbEmployees.find(e => {
+          const fullName = `${e.first_name || ''} ${e.last_name || ''}`.trim() || e.name || '';
+          return fullName.toLowerCase() === mgrAssignReportingManager.toLowerCase() ||
+                 String(e.employee_id) === mgrAssignReportingManager;
+        });
+        if (matchedMgrEmp) {
+          assignedManagerId = String(matchedMgrEmp.employee_id || '');
+        }
+      }
+
+      const currentMgrName = assignedManagerName;
+      const currentMgrEmpCode = assignedManagerId;
 
       let effectiveStartDate = startDate;
       let effectiveEndDate = endDate;
@@ -4399,7 +4553,6 @@ export const EvaluationTab: React.FC = () => {
         effectiveEndDate = mgrPeriodToDate || `${mgrPeriodYear + 1}-03-31`;
       }
 
-      const currentMgrEmpCode = String(myCanonicalCode || currentDbUser?.employee_id || userAny?.employee_id || user?.employee_id || '');
       const smObj = dbEmployees.find(e => String(e.employee_id) === String(selectedSmId));
       const resolvedSmCode = smObj?.employee_id || selectedSmId;
 
@@ -5310,13 +5463,87 @@ export const EvaluationTab: React.FC = () => {
     setMgrEditEffectiveOption(defaultEff);
 
     // Store direct members for strict team-scoped selection
-    if (directMembers && directMembers.length > 0) {
+    const deptResponsesForModal = responses.filter(r => {
+      const rDept = (r.teamName || (r as any).team_name || (r as any).department || '').toLowerCase();
+      const targetDept = (cycleToEdit.teamName || effectiveTeamName || 'Your Team').toLowerCase();
+      return rDept && targetDept && (rDept === targetDept || rDept.includes(targetDept) || targetDept.includes(rDept));
+    });
+
+    const detectedManagers = Array.from(new Set([
+      ...deptResponsesForModal.map(r => String(r.reportingManager || (r as any).reporting_manager || (r as any).managerName || '').trim()).filter(Boolean),
+      ...dbEmployees.filter(e => {
+        const eDept = (e.department || (e as any).team || '').toLowerCase();
+        const targetDept = (cycleToEdit.teamName || effectiveTeamName || 'Your Team').toLowerCase();
+        return eDept && targetDept && (eDept === targetDept || eDept.includes(targetDept) || targetDept.includes(eDept));
+      }).map(e => String(e.reporting_manager || '').trim()).filter(Boolean)
+    ]));
+
+    if (!isHrOrAdmin) {
+      // Logged-in user is a MANAGER (e.g. Murali B): strictly lock to logged-in manager and direct team!
+      const currentMgrName = (user?.full_name || userAny?.name || `${userAny?.first_name || ''} ${userAny?.last_name || ''}`).trim();
+      setMgrEditSelectedManagerName(currentMgrName || 'all');
+      
+      // Auto-select form if manager has forms
+      const mgrResponses = deptResponsesForModal.filter(r => 
+        String(r.reportingManager || (r as any).reporting_manager || (r as any).managerName || '').trim().toLowerCase() === currentMgrName.toLowerCase()
+      );
+      const mgrForms = Array.from(new Set(mgrResponses.map(r => String((r as any).form || r.periodName || '').trim()).filter(Boolean)));
+      if (mgrForms.length > 0) {
+        setMgrEditSelectedFormTitle(mgrForms[0]);
+        const sampleResp = mgrResponses.find(r => String((r as any).form || r.periodName || '').trim() === mgrForms[0]);
+        if (sampleResp) {
+          setMgrEditFormName((sampleResp as any).form || sampleResp.periodName || mgrForms[0]);
+          setMgrEditPeriod(sampleResp.periodName || (sampleResp as any).form || mgrForms[0]);
+          const rCats = (sampleResp as any).categories || (sampleResp as any).metrics_data?.categories;
+          if (rCats && Array.isArray(rCats) && rCats.length > 0) {
+            setMgrEditCategories(JSON.parse(JSON.stringify(rCats)));
+          }
+          const rCadence = getResponseCadence(sampleResp);
+          setMgrEditCadence(rCadence);
+        }
+      } else {
+        setMgrEditSelectedFormTitle('all');
+      }
+
+      if (directMembers && directMembers.length > 0) {
+        setMgrEditDirectMembers(directMembers);
+        const memberIds = directMembers
+          .map(m => String(m.employeeCode || m.response?.employeeId || m.response?.employeeCode || ''))
+          .filter(Boolean)
+          .filter(id => !isEmpMilestoneApprovedForTargetEffectiveDate(id, cycleToEdit, defaultEff, resolvedCadence).isBlocked);
+        setMgrEditSelectedEmpIds(memberIds);
+      } else {
+        const mgrDirectEmpIds = Array.from(new Set([
+          ...mgrResponses.map(r => String(r.employeeId || r.employeeCode || '')).filter(Boolean),
+          ...dbEmployees.filter(e => String(e.reporting_manager || '').trim().toLowerCase() === currentMgrName.toLowerCase()).map(e => String(e.employee_id || '')).filter(Boolean)
+        ])).filter(id => !isEmpMilestoneApprovedForTargetEffectiveDate(id, cycleToEdit, defaultEff, resolvedCadence).isBlocked);
+        setMgrEditDirectMembers([]);
+        setMgrEditSelectedEmpIds(mgrDirectEmpIds);
+      }
+    } else if (detectedManagers.length > 1) {
+      // Logged-in user is HR / Admin: allow selecting any manager & form across the department
+      setMgrEditDirectMembers([]);
+      const allDeptEmpIds = Array.from(new Set([
+        ...deptResponsesForModal.map(r => String(r.employeeId || r.employeeCode || '')).filter(Boolean),
+        ...dbEmployees.filter(e => {
+          const eDept = (e.department || (e as any).team || '').toLowerCase();
+          const targetDept = (cycleToEdit.teamName || effectiveTeamName || 'Your Team').toLowerCase();
+          return eDept && targetDept && (eDept === targetDept || eDept.includes(targetDept) || targetDept.includes(eDept));
+        }).map(e => String(e.employee_id || '')).filter(Boolean)
+      ])).filter(id => !isEmpMilestoneApprovedForTargetEffectiveDate(id, cycleToEdit, defaultEff, resolvedCadence).isBlocked);
+
+      setMgrEditSelectedEmpIds(allDeptEmpIds);
+      setMgrEditSelectedManagerName('all');
+      setMgrEditSelectedFormTitle('all');
+    } else if (directMembers && directMembers.length > 0) {
       setMgrEditDirectMembers(directMembers);
       const memberIds = directMembers
         .map(m => String(m.employeeCode || m.response?.employeeId || m.response?.employeeCode || ''))
         .filter(Boolean)
         .filter(id => !isEmpMilestoneApprovedForTargetEffectiveDate(id, cycleToEdit, defaultEff, resolvedCadence).isBlocked);
       setMgrEditSelectedEmpIds(memberIds);
+      setMgrEditSelectedManagerName('all');
+      setMgrEditSelectedFormTitle('all');
     } else {
       setMgrEditDirectMembers([]);
       const initialEmpIds: string[] = [];
@@ -5338,6 +5565,8 @@ export const EvaluationTab: React.FC = () => {
         });
       }
       setMgrEditSelectedEmpIds(initialEmpIds);
+      setMgrEditSelectedManagerName('all');
+      setMgrEditSelectedFormTitle('all');
     }
     setMgrEditMemberFilterTab('all');
     setMgrEditMemberSearch('');
@@ -5465,6 +5694,19 @@ export const EvaluationTab: React.FC = () => {
     }));
   };
 
+  const handleMgrMoveEditKPI = (catId: string, kpiIndex: number, direction: 'up' | 'down') => {
+    setMgrEditCategories(prev => prev.map(c => {
+      if (c.id !== catId) return c;
+      const targetIndex = direction === 'up' ? kpiIndex - 1 : kpiIndex + 1;
+      if (targetIndex < 0 || targetIndex >= c.kpis.length) return c;
+      const newKpis = [...c.kpis];
+      const temp = newKpis[kpiIndex];
+      newKpis[kpiIndex] = newKpis[targetIndex];
+      newKpis[targetIndex] = temp;
+      return { ...c, kpis: newKpis };
+    }));
+  };
+
   const mgrEditTotalWeightage = mgrEditCategories.reduce((sum, c) => sum + (Number(c.weightage) || 0), 0);
   const isMgrEditWeightageValid = mgrEditTotalWeightage === 100;
   const areAllMgrEditCategoriesBalanced = mgrEditCategories.every(cat => {
@@ -5560,6 +5802,9 @@ export const EvaluationTab: React.FC = () => {
             };
           });
 
+          const finalFormName = mgrEditFormName || targetCycle.name;
+          const finalReportingManager = (mgrEditSelectedManagerName !== 'all' ? mgrEditSelectedManagerName : targetCycle.managerName) || '';
+
           await fetch(`${API_URL}/api/performance/kpi-evaluations/update-deliverables-matrix`, {
             method: 'POST',
             headers: {
@@ -5567,11 +5812,11 @@ export const EvaluationTab: React.FC = () => {
               ...(token ? { 'Authorization': `Bearer ${token}` } : {})
             },
             body: JSON.stringify({
-              form: targetCycle.name,
+              form: finalFormName,
               team_id: targetCycle.teamId,
               team_name: targetCycle.teamName,
-              periodName: targetCycle.periodName,
-              reporting_manager: targetCycle.managerName,
+              periodName: mgrEditPeriod || targetCycle.periodName,
+              reporting_manager: finalReportingManager,
               reporting_manager_id: targetCycle.managerId,
               categories: mgrEditCategories,
               effective_from: computedEffectiveFrom,
@@ -6988,7 +7233,8 @@ export const EvaluationTab: React.FC = () => {
    */
   const getYearlyDailyLockInfo = (
     dayIndex: number,
-    dailyRecords: YearlyDailyRecord[] = []
+    dailyRecords: YearlyDailyRecord[] = [],
+    empCodeOverride?: string
   ) => {
     const todayStr = getLocalTodayDateString();
     const curRec = dailyRecords.find(d => d.dayIndex === dayIndex);
@@ -7000,12 +7246,63 @@ export const EvaluationTab: React.FC = () => {
     const isFutureDay = Boolean(curRec?.date && curRec.date > todayStr);
     const isCurrentActiveDay = Boolean(curRec?.date && curRec.date === todayStr);
 
+    let isWkOff = false;
+    let isHldy = false;
+    let isLve = false;
+    let hasWorkedOnDay = false;
+    if (curRec?.date) {
+      try {
+        const dt = new Date(curRec.date + 'T00:00:00');
+        isWkOff = isDateWeekOff(dt);
+        isHldy = isDateHoliday(curRec.date, dbHolidays);
+        const targetEmp = empCodeOverride || String(currentDbUser?.employee_id || rawUserCode || user?.employee_id || '').trim();
+        isLve = isDateApprovedLeaveForEmp(curRec.date, targetEmp, dbApprovedLeaves);
+
+        // Check if the employee actually checked in and checked out on this date (e.g. worked on holiday/weekoff/leave)
+        const targetEmpClean = targetEmp.toLowerCase().replace(/^emp-?/i, '');
+        const matchedEmp = (dbEmployees || []).find((e: any) =>
+          String(e.employee_id || '').trim().toLowerCase().replace(/^emp-?/i, '') === targetEmpClean
+        );
+        const targetUid = String(matchedEmp?.user_id || user?.id || userId || '').trim();
+        const attList =
+          dbAttendanceByUserId[targetUid] ||
+          dbAttendanceByUserId[targetEmp] ||
+          dbAttendanceByUserId[String(userId || '').trim()] ||
+          [];
+        const attRec = attList.find((a: any) => String(a.date || a.attendance_date || '').split('T')[0] === curRec.date);
+        if (attRec) {
+          const webIn = attRec.check_in || attRec.checkIn;
+          const webOut = attRec.check_out || attRec.checkOut;
+          const hasWebInOut =
+            Boolean(webIn && webIn !== '-' && webIn !== '—') &&
+            Boolean(webOut && webOut !== '-' && webOut !== '—' && webOut !== 'Not Checked Out');
+          const cardIn = attRec.card_check_in || attRec.cardCheckIn;
+          const cardOut = attRec.card_check_out || attRec.cardCheckOut;
+          const hasCardInOut =
+            Boolean(cardIn && cardIn !== '-' && cardIn !== '—') &&
+            Boolean(cardOut && cardOut !== '-' && cardOut !== '—');
+          // Approved ODW (One Day Wages) day with recorded attendance counts as a worked day
+          const regIn = attRec.regularization_check_in;
+          const hasAnyCheckIn =
+            Boolean(webIn && webIn !== '-' && webIn !== '—') ||
+            Boolean(cardIn && cardIn !== '-' && cardIn !== '—') ||
+            Boolean(regIn && regIn !== '-' && regIn !== '—');
+          const isApprovedOdw = attRec.is_one_day_wages === true || attRec.wages_status === 'Approved';
+          hasWorkedOnDay = hasWebInOut || hasCardInOut || (isApprovedOdw && hasAnyCheckIn);
+        }
+      } catch (_) { }
+    }
+
     if (isApproved) {
       return {
         isLocked: false,
         isApproved: true,
         isSubmitted: false,
         isEditable: false,
+        isWeekOff: isWkOff,
+        isHoliday: isHldy,
+        isLeave: isLve,
+        isNonWorking: isWkOff || isHldy || isLve,
         status: 'manager_approved' as const,
         statusLabel: 'Approved',
         currentDayLabel,
@@ -7019,6 +7316,10 @@ export const EvaluationTab: React.FC = () => {
         isApproved: false,
         isSubmitted: true,
         isEditable: false,
+        isWeekOff: isWkOff,
+        isHoliday: isHldy,
+        isLeave: isLve,
+        isNonWorking: isWkOff || isHldy || isLve,
         status: 'submitted_to_manager' as const,
         statusLabel: 'Submitted for Review',
         currentDayLabel,
@@ -7032,9 +7333,32 @@ export const EvaluationTab: React.FC = () => {
         isApproved: false,
         isSubmitted: false,
         isEditable: false,
+        isWeekOff: isWkOff,
+        isHoliday: isHldy,
+        isLeave: isLve,
+        isNonWorking: isWkOff || isHldy || isLve,
         status: 'locked' as const,
         statusLabel: 'Upcoming',
         lockReason: `${currentDayLabel} milestone is scheduled for the future and will unlock on ${curRec?.date}.`,
+        currentDayLabel,
+        score: null
+      };
+    }
+
+    if ((isWkOff || isHldy || isLve) && !hasWorkedOnDay) {
+      const nonWorkReason = isWkOff ? 'Weekly Off' : (isHldy ? 'Company Holiday' : 'Approved Leave');
+      return {
+        isLocked: true,
+        isApproved: false,
+        isSubmitted: false,
+        isEditable: false,
+        isWeekOff: isWkOff,
+        isHoliday: isHldy,
+        isLeave: isLve,
+        isNonWorking: true,
+        status: 'locked' as const,
+        statusLabel: nonWorkReason,
+        lockReason: `${currentDayLabel} is a scheduled ${nonWorkReason}. Daily deliverables are not required to be filled.`,
         currentDayLabel,
         score: null
       };
@@ -7045,6 +7369,10 @@ export const EvaluationTab: React.FC = () => {
       isApproved: false,
       isSubmitted: false,
       isEditable: true,
+      isWeekOff: false,
+      isHoliday: false,
+      isLeave: false,
+      isNonWorking: false,
       status: 'pending_employee' as const,
       statusLabel: isCurrentActiveDay ? 'Current Active Day' : 'Past Period (Open)',
       currentDayLabel,
@@ -8534,6 +8862,86 @@ export const EvaluationTab: React.FC = () => {
     return { employeeCode, employeeName, teamName, departmentName, designation, empInDb, profileImage };
   };
 
+  // Attendance history is served per payroll cycle (25th -> 24th). The initial load only covers the
+  // current cycle, so milestone dates from earlier cycles had no attendance record and every worked
+  // week-off/holiday (e.g. approved ODW days) fell back to a locked "Week Off". Load the cycles that
+  // cover the selected daily milestone's month, for the employee being viewed or reviewed.
+  const loadedAttendanceCyclesRef = useRef<Set<string>>(new Set());
+  useEffect(() => {
+    const todayStr = getLocalTodayDateString();
+    const getCycleStart = (dateStr: string) => {
+      const [y, m, d] = dateStr.split('-').map(Number);
+      const start = d >= 25 ? new Date(y, m - 1, 25) : new Date(y, m - 2, 25);
+      return getLocalTodayDateString(start);
+    };
+
+    const targets: { resp: EvaluationResponse; dayIndex: number; empCode: string }[] = [];
+    if (activeEmpResponse) {
+      targets.push({
+        resp: activeEmpResponse,
+        dayIndex: activeYearlyDailyIndex,
+        empCode: String(currentDbUser?.employee_id || rawUserCode || user?.employee_id || '').trim()
+      });
+    }
+    if (selectedMgrResponse) {
+      targets.push({
+        resp: selectedMgrResponse,
+        dayIndex: activeMgrYearlyDailyIndex,
+        empCode: String(getEmployeeDisplayInfo(selectedMgrResponse).employeeCode || '').trim()
+      });
+    }
+
+    targets.forEach(({ resp, dayIndex, empCode }) => {
+      const dailyRecords = getResponseDailyRecords(resp);
+      const activeDate = dailyRecords.find(d => d.dayIndex === dayIndex)?.date;
+      if (!activeDate || !empCode) return;
+
+      const cleanCode = empCode.toLowerCase().replace(/^emp-?/i, '');
+      const matchedEmp = (dbEmployees || []).find((e: any) =>
+        String(e.employee_id || '').trim().toLowerCase().replace(/^emp-?/i, '') === cleanCode
+      );
+      const isSelf = cleanCode === String(currentDbUser?.employee_id || rawUserCode || user?.employee_id || '')
+        .trim().toLowerCase().replace(/^emp-?/i, '');
+      const uid = String(matchedEmp?.user_id || (isSelf ? (user?.id || '') : '') || '').trim();
+      const requestId = uid || empCode;
+
+      // Every past date in the milestone's month (the day picker shows a whole month at once)
+      const monthKey = activeDate.slice(0, 7);
+      const cycleStarts = new Set<string>();
+      dailyRecords.forEach(d => {
+        if (d.date && d.date.slice(0, 7) === monthKey && d.date <= todayStr) cycleStarts.add(getCycleStart(d.date));
+      });
+
+      cycleStarts.forEach(cycleStart => {
+        const cacheKey = `${requestId}|${cycleStart}`;
+        if (loadedAttendanceCyclesRef.current.has(cacheKey)) return;
+        loadedAttendanceCyclesRef.current.add(cacheKey);
+
+        apiService.get(`/attendance/history/${requestId}`, { params: { start_date: cycleStart } })
+          .then(res => {
+            const rows: any[] = Array.isArray(res?.data) ? res.data : [];
+            if (rows.length === 0) return;
+            const rowDate = (a: any) => String(a.date || a.attendance_date || '').split('T')[0];
+            const merge = (existing: any[] = []) => {
+              const byDate = new Map<string, any>();
+              existing.forEach(a => byDate.set(rowDate(a), a));
+              rows.forEach(a => byDate.set(rowDate(a), a));
+              return Array.from(byDate.values());
+            };
+            setDbAttendanceByUserId(prev => {
+              const next = { ...prev };
+              const merged = merge(prev[uid] || prev[empCode]);
+              if (uid) next[uid] = merged;
+              next[empCode] = merged;
+              return next;
+            });
+          })
+          .catch(() => { loadedAttendanceCyclesRef.current.delete(cacheKey); });
+      });
+    });
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [activeEmpResponse?.id, selectedMgrResponse?.id, activeYearlyDailyIndex, activeMgrYearlyDailyIndex, dbEmployees]);
+
   // Helper to extract clean reporting manager name for any evaluation response
   const getResponseReportingManager = (r: EvaluationResponse): string => {
     const { empInDb } = getEmployeeDisplayInfo(r);
@@ -8722,6 +9130,14 @@ export const EvaluationTab: React.FC = () => {
       // Filter out orphan/ghost responses with no name
       if (!empInDb && !employeeName) return;
 
+      // Filter out deactivated / inactive employees
+      if (empInDb) {
+        const empStatus = String(empInDb.status || '').trim().toLowerCase();
+        if (empStatus === 'inactive' || empStatus === 'deactive' || empStatus === 'deactivated' || empStatus === 'resigned' || empStatus === 'terminated' || empInDb.is_active === false) {
+          return;
+        }
+      }
+
       // Filter out logged in user's own response
       if (isResponseForUser(r)) return;
 
@@ -8818,9 +9234,15 @@ export const EvaluationTab: React.FC = () => {
     });
   }, [managerTeamResponses, dbEmployees]);
 
-  // Direct and Downline response partition counts
+  // Direct and Downline response partition counts (unique employees)
   const directResponsesCount = useMemo(() => {
-    return allDeduplicatedManagerResponses.filter(isResponseUnderMyDirectReview).length;
+    const uniq = new Set<string>();
+    allDeduplicatedManagerResponses.filter(isResponseUnderMyDirectReview).forEach(r => {
+      const { employeeCode, employeeName } = getEmployeeDisplayInfo(r);
+      const empKey = String(employeeCode || employeeName || r.id).trim().toLowerCase();
+      if (empKey) uniq.add(empKey);
+    });
+    return uniq.size;
   }, [allDeduplicatedManagerResponses, dbEmployees, userId, userCode, myCanonicalCode, currentDbUser]);
 
   const downlineResponsesCount = useMemo(() => {
@@ -9514,46 +9936,59 @@ export const EvaluationTab: React.FC = () => {
 
 
 
-  // Dynamic notification counts of evaluations and pending reviews per frequency tab
+  // Dynamic notification counts of unique employees and pending reviews per frequency tab
   const frequencyCounts = useMemo(() => {
-    let all = activeScopedResponsesForCards.length;
-    let allPending = 0;
-    let daily = 0;
-    let dailyPending = 0;
-    let weekly = 0;
-    let weeklyPending = 0;
-    let monthly = 0;
-    let monthlyPending = 0;
-    let quarterly = 0;
-    let quarterlyPending = 0;
-    let yearly = 0;
-    let yearlyPending = 0;
+    const allEmpMap = new Map<string, boolean>();
+    const dailyEmpMap = new Map<string, boolean>();
+    const weeklyEmpMap = new Map<string, boolean>();
+    const monthlyEmpMap = new Map<string, boolean>();
+    const quarterlyEmpMap = new Map<string, boolean>();
+    const yearlyEmpMap = new Map<string, boolean>();
+
+    const recordEmp = (bucket: Map<string, boolean>, empKey: string, isPending: boolean) => {
+      if (!empKey) return;
+      // Mark pending if ANY evaluation for this employee in this bucket is pending
+      bucket.set(empKey, Boolean(bucket.get(empKey)) || isPending);
+    };
 
     activeScopedResponsesForCards.forEach(r => {
+      const { employeeCode, employeeName } = getEmployeeDisplayInfo(r);
+      const empKey = String(employeeCode || employeeName || r.id).trim().toLowerCase();
       const isCompleted = r.managerScore != null || (r.status as string) === 'approved' || (r.status as string) === 'sm_final_approval';
       const isPending = !isCompleted;
-      if (isPending) allPending++;
+
+      recordEmp(allEmpMap, empKey, isPending);
 
       if (isDailyResponse(r)) {
-        daily++;
-        if (isPending) dailyPending++;
+        recordEmp(dailyEmpMap, empKey, isPending);
       } else if (isWeeklyResponse(r)) {
-        weekly++;
-        if (isPending) weeklyPending++;
+        recordEmp(weeklyEmpMap, empKey, isPending);
       } else if (isMonthlyResponse(r)) {
-        monthly++;
-        if (isPending) monthlyPending++;
+        recordEmp(monthlyEmpMap, empKey, isPending);
       } else if (isQuarterlyResponse(r)) {
-        quarterly++;
-        if (isPending) quarterlyPending++;
+        recordEmp(quarterlyEmpMap, empKey, isPending);
       } else if (isYearlyResponse(r)) {
-        yearly++;
-        if (isPending) yearlyPending++;
+        recordEmp(yearlyEmpMap, empKey, isPending);
       } else {
-        quarterly++;
-        if (isPending) quarterlyPending++;
+        recordEmp(quarterlyEmpMap, empKey, isPending);
       }
     });
+
+    const countPending = (bucket: Map<string, boolean>) =>
+      Array.from(bucket.values()).filter(Boolean).length;
+
+    const all = allEmpMap.size;
+    const allPending = countPending(allEmpMap);
+    const daily = dailyEmpMap.size;
+    const dailyPending = countPending(dailyEmpMap);
+    const weekly = weeklyEmpMap.size;
+    const weeklyPending = countPending(weeklyEmpMap);
+    const monthly = monthlyEmpMap.size;
+    const monthlyPending = countPending(monthlyEmpMap);
+    const quarterly = quarterlyEmpMap.size;
+    const quarterlyPending = countPending(quarterlyEmpMap);
+    const yearly = yearlyEmpMap.size;
+    const yearlyPending = countPending(yearlyEmpMap);
 
     return {
       all,
@@ -9575,7 +10010,7 @@ export const EvaluationTab: React.FC = () => {
       yearlyPending,
       yearlyCompleted: yearly - yearlyPending,
     };
-  }, [activeScopedResponsesForCards, cycles]);
+  }, [activeScopedResponsesForCards, cycles, dbEmployees]);
 
   const getEvaluationDateRange = (r: EvaluationResponse): { startDate: Date | null; endDate: Date | null } => {
     let start: Date | null = null;
@@ -11228,142 +11663,166 @@ export const EvaluationTab: React.FC = () => {
     return [...weekCols, monthSummaryCol];
   }, [activeScopedResponsesForCards, topPerformersYear, topPerformersMonth, reportFilterDept, reportFilterTeam, mgrSearchQuery]);
 
-  // Top Performers — Monthly multi-column data (All 12 Months of the Financial Year: Apr - Mar)
-  const topPerformersMonthlyColumns = useMemo(() => {
-    const startYear = topPerformersFiscalYear;
-    const endYear = topPerformersFiscalYear + 1;
-    const startYearShort = String(startYear).slice(-2);
-    const endYearShort = String(endYear).slice(-2);
+useEffect(() => {
+  let cancelled = false;
 
-    return FISCAL_MONTHS.map(fMonth => {
-      const calYear = fMonth.calendarMonth >= 4 ? startYear : endYear;
-      const yrShort = fMonth.calendarMonth >= 4 ? startYearShort : endYearShort;
-      const monthLabel = `${fMonth.shortName}'${yrShort}`;
-      const mIdx = fMonth.calendarMonth - 1;
-      const mStart = new Date(calYear, mIdx, 1, 0, 0, 0, 0);
-      const mEnd = new Date(calYear, mIdx + 1, 0, 23, 59, 59, 999);
+  const loadMonthlyExcelRankings = async () => {
+    try {
+      const token = localStorage.getItem("token");
+      const startYear = topPerformersFiscalYear;
 
-      const monthScopedItems: any[] = [];
-      activeScopedResponsesForCards.forEach(r => {
-        const cadence = getResponseCadence(r);
-        const isYearly = isYearlyResponse(r);
+      const results = await Promise.all(
+        FISCAL_MONTHS.map(async (fMonth) => {
+          const year =
+            fMonth.calendarMonth >= 4 ? startYear : startYear + 1;
 
-        // Quarterly evaluations belong in the Quarterly view, not in individual months
-        if (cadence === 'quarterly') {
-          return;
-        }
+          const params = new URLSearchParams({
+            period_type: "monthly",
+            year: String(year),
+            month: String(fMonth.calendarMonth),
+            team: "all",
+            manager: "all",
+            format: "json"
+          });
 
-        if (isYearly) {
-          const rec = (r.monthly_records || []).find(m =>
-            m.monthIndex === fMonth.monthIndex ||
-            (m.calendarMonth === fMonth.calendarMonth && (m.calendarYear === calYear || !m.calendarYear))
+          const response = await fetch(
+            `${API_URL}/api/performance/evaluation/rankings-export?${params}`,
+            {
+              headers: token
+                ? { Authorization: `Bearer ${token}` }
+                : {}
+            }
           );
-          if (rec && (rec.status === 'manager_approved' || (rec.status as any) === 'approved') && rec.managerScore != null && Number(rec.managerScore) > 0) {
-            monthScopedItems.push({
-              ...r,
-              managerScore: Number(rec.managerScore)
-            });
-            return;
+
+          if (!response.ok) {
+            throw new Error(`Monthly report failed: ${year}-${fMonth.calendarMonth}`);
           }
 
-          // Check daily_records in this month
-          if (Array.isArray((r as any).daily_records) && (r as any).daily_records.length > 0) {
-            const approvedDays = (r as any).daily_records.filter((d: any) => {
-              if (!d?.date) return false;
-              const dDate = new Date(d.date);
-              return !isNaN(dDate.getTime()) && dDate >= mStart && dDate <= mEnd && (d.status === 'manager_approved' || d.status === 'approved' || (d.managerScore != null && Number(d.managerScore) > 0));
-            });
-            if (approvedDays.length > 0) {
-              const scores = approvedDays.map((d: any) => Number(d.managerScore || d.earnedScore || d.employeeScore || 0)).filter((s: number) => s > 0);
-              if (scores.length > 0) {
-                const avg = scores.reduce((a: number, b: number) => a + b, 0) / scores.length;
-                monthScopedItems.push({ ...r, managerScore: avg });
-                return;
-              }
-            }
+          const data = await response.json();
+
+          if (!data.success) {
+            throw new Error(data.error || "Unable to load monthly rankings");
           }
 
-          // Check weekly_records in this month (day-weighted across month boundaries matching Excel)
-          if (Array.isArray((r as any).weekly_records) && (r as any).weekly_records.length > 0) {
-            const approvedWeeks = (r as any).weekly_records.filter((w: any) => {
-              if (!w.startDate || !w.endDate) return false;
-              const ws = new Date(w.startDate);
-              const we = new Date(w.endDate);
-              if (isNaN(ws.getTime()) || isNaN(we.getTime())) return false;
-              const overlaps = (ws <= mEnd && we >= mStart);
-              return overlaps && (w.status === 'manager_approved' || w.status === 'approved' || (w.managerScore != null && Number(w.managerScore) > 0));
-            });
-            if (approvedWeeks.length > 0) {
-              const dailyScoresInMonth: number[] = [];
-              approvedWeeks.forEach((w: any) => {
-                const score = Number(w.managerScore || w.earnedScore || w.employeeScore || 0);
-                if (score <= 0) return;
-                const ws = new Date(w.startDate);
-                const we = new Date(w.endDate);
-                let cur = new Date(ws);
-                while (cur <= we) {
-                  if (cur >= mStart && cur <= mEnd) {
-                    dailyScoresInMonth.push(score);
-                  }
-                  cur.setDate(cur.getDate() + 1);
-                }
-              });
-              if (dailyScoresInMonth.length > 0) {
-                const avg = dailyScoresInMonth.reduce((a: number, b: number) => a + b, 0) / dailyScoresInMonth.length;
-                monthScopedItems.push({ ...r, managerScore: avg });
-                return;
-              }
-            }
-          }
-          return;
-        }
+          return {
+            key: `${year}-${fMonth.calendarMonth}`,
+            data
+          };
+        })
+      );
 
-        const range = getEvaluationDateRange(r);
-        if (!range.startDate) return;
-        const rStart = range.startDate;
-        const rEnd = range.endDate || range.startDate;
+      if (cancelled) return;
 
-        // Skip multi-month container cycles from matching every month
-        const diffDays = Math.abs((rEnd.getTime() - rStart.getTime()) / (1000 * 60 * 60 * 24));
-        if (cadence === 'daily' && diffDays > 2) return;
-        if (cadence === 'weekly' && diffDays > 14) return;
-        if (cadence === 'monthly' && diffDays > 35) return;
+      const next: Record<string, any> = {};
 
-        const overlaps = (rStart >= mStart && rStart <= mEnd) ||
-          (rEnd >= mStart && rEnd <= mEnd);
-
-        if (overlaps) {
-          const isApproved = r.status === 'approved' ||
-            r.status === 'sm_final_approval' ||
-            (r.status as string) === 'Cycle Completed & Approved' ||
-            (r.status as string) === 'completed' ||
-            r.managerScore != null;
-
-          const scoreVal = r.managerScore != null
-            ? Number(r.managerScore)
-            : ((r as any).manager_score != null
-              ? Number((r as any).manager_score)
-              : (r.employeeOverallScore != null ? Number(r.employeeOverallScore) : null));
-
-          if (isApproved && scoreVal != null && scoreVal > 0) {
-            monthScopedItems.push({ ...r, managerScore: scoreVal });
-          }
-        }
+      results.forEach(({ key, data }) => {
+        next[key] = data;
       });
 
-      const groups = computeTopPerformersGroups(monthScopedItems, reportFilterDept, reportFilterTeam, mgrSearchQuery);
-      const isCurrentActiveMonth = fMonth.calendarMonth === (topPerformersMonth + 1);
+      setMonthlyExcelRankings(next);
+    } catch (error) {
+      console.error("Monthly Excel rankings loading failed:", error);
+    }
+  };
 
-      return {
-        key: `month_${fMonth.monthIndex}`,
-        label: monthLabel,
-        subLabel: undefined as string | undefined,
-        isSummaryYear: isCurrentActiveMonth,
-        totalEvaluations: monthScopedItems.length,
-        groups
-      };
-    });
-  }, [activeScopedResponsesForCards, topPerformersMonth, topPerformersFiscalYear, reportFilterDept, reportFilterTeam, mgrSearchQuery]);
+  loadMonthlyExcelRankings();
+
+  return () => {
+    cancelled = true;
+  };
+}, [topPerformersFiscalYear]);
+
+
+  // Top Performers — Monthly multi-column data (All 12 Months of the Financial Year: Apr - Mar)
+  
+const topPerformersMonthlyColumns = useMemo(() => {
+  const startYear = topPerformersFiscalYear;
+  const endYear = startYear + 1;
+
+  const isAllFilter = (value: any) => {
+    const normalized = String(value ?? '').trim().toLowerCase();
+    return !normalized ||
+      normalized === 'all' ||
+      normalized === 'all departments' ||
+      normalized === 'all teams' ||
+      normalized === 'all managers';
+  };
+
+  const normalize = (value: any) =>
+    String(value ?? '').trim().toLowerCase();
+
+  return FISCAL_MONTHS.map((fMonth) => {
+    const calYear =
+      fMonth.calendarMonth >= 4 ? startYear : endYear;
+
+    const yrShort = String(calYear).slice(-2);
+    const monthLabel = `${fMonth.shortName}'${yrShort}`;
+
+    // Use the exact monthly result returned by the Excel backend.
+    const key = `${calYear}-${fMonth.calendarMonth}`;
+    const report = monthlyExcelRankings[key];
+
+    // No independent score or ranking calculation in React.
+    const excelGroups = Array.isArray(report?.groups)
+      ? report.groups
+      : [];
+
+    // Apply UI filters to the backend results only.
+    const groups = excelGroups
+      .filter((group: any) => {
+        const departmentMatches =
+          isAllFilter(reportFilterDept) ||
+          normalize(group.departmentName) ===
+            normalize(reportFilterDept);
+
+        const teamMatches =
+          isAllFilter(reportFilterTeam) ||
+          normalize(group.teamName) ===
+            normalize(reportFilterTeam);
+
+        const managerMatches =
+          !normalize(mgrSearchQuery) ||
+          normalize(group.managerName).includes(
+            normalize(mgrSearchQuery)
+          );
+
+        return (
+          departmentMatches &&
+          teamMatches &&
+          managerMatches
+        );
+      })
+      .map((group: any) => ({
+        ...group,
+        // Keep the backend employee scores and ranks unchanged.
+        members: Array.isArray(group.members)
+          ? group.members
+          : []
+      }));
+
+    const isCurrentActiveMonth =
+      fMonth.calendarMonth === topPerformersMonth + 1;
+
+    return {
+      key: `month_${fMonth.monthIndex}`,
+      label: monthLabel,
+      subLabel: undefined as string | undefined,
+      isSummaryYear: isCurrentActiveMonth,
+
+      // Keep the count supplied by the backend.
+      totalEvaluations: report?.totalEvaluations ?? 0,
+
+      groups
+    };
+  });
+}, [
+  monthlyExcelRankings,
+  topPerformersMonth,
+  topPerformersFiscalYear,
+  reportFilterDept,
+  reportFilterTeam,
+  mgrSearchQuery
+]);
 
   // Top Performers — Quarterly (Q1: Apr-Jun, Q2: Jul-Sep, Q3: Oct-Dec, Q4: Jan-Mar of the Financial Year)
   const topPerformersQuarterlyColumns = useMemo(() => {
@@ -11509,7 +11968,24 @@ export const EvaluationTab: React.FC = () => {
             if (approvedDays.length > 0) {
               const scores = approvedDays.map((d: any) => Number(d.managerScore || d.earnedScore || d.employeeScore || 0)).filter((s: number) => s > 0);
               if (scores.length > 0) {
-                const avg = scores.reduce((a: number, b: number) => a + b, 0) / scores.length;
+                // Count standard working days in this month (Mon-Fri + 1st/3rd/5th Sat) to match Excel's attendance-adjusted score
+                let workingDaysInMonth = 0;
+                const dIter = new Date(calYear, mIdx, 1, 0, 0, 0, 0);
+                const mEndLocal = new Date(calYear, mIdx + 1, 0, 23, 59, 59, 999);
+                while (dIter <= mEndLocal) {
+                  const dow = dIter.getDay();
+                  if (dow !== 0) {
+                    if (dow === 6) {
+                      const weekOfMonth = Math.ceil(dIter.getDate() / 7);
+                      if (weekOfMonth !== 2 && weekOfMonth !== 4) workingDaysInMonth++;
+                    } else {
+                      workingDaysInMonth++;
+                    }
+                  }
+                  dIter.setDate(dIter.getDate() + 1);
+                }
+                const denom = Math.max(scores.length, workingDaysInMonth, 1);
+                const avg = scores.reduce((a: number, b: number) => a + b, 0) / denom;
                 monthScopedItems.push({ ...r, managerScore: avg });
                 return;
               }
@@ -12804,51 +13280,147 @@ export const EvaluationTab: React.FC = () => {
     const cleanTeamName = myTeamName.trim();
     const myColor = getTeamHeaderColor(cleanTeamName);
 
-    // Gather responses belonging to this team
+    const now = new Date();
+    const targetDate = now.getDate() <= 10
+      ? new Date(now.getFullYear(), now.getMonth() - 1, 1)
+      : now;
+    const curMonth = targetDate.getMonth();
+    const curYear = targetDate.getFullYear();
+    const calMonth = curMonth + 1;
+    const monthStart = new Date(curYear, curMonth, 1, 0, 0, 0, 0);
+    const monthEnd = new Date(curYear, curMonth + 1, 0, 23, 59, 59, 999);
+    const monthPrefix = `${curYear}-${String(calMonth).padStart(2, '0')}-`;
+    const fullMonthName = ['january', 'february', 'march', 'april', 'may', 'june', 'july', 'august', 'september', 'october', 'november', 'december'][curMonth];
+    const shortMonthName = ['jan', 'feb', 'mar', 'apr', 'may', 'jun', 'jul', 'aug', 'sep', 'oct', 'nov', 'dec'][curMonth];
+
+    const extractCurrentMonthScore = (r: any): number | null => {
+      if (!r) return null;
+
+      // 1. Check monthly_records for current month
+      if (Array.isArray(r.monthly_records) && r.monthly_records.length > 0) {
+        const expectedFyIdx = calMonth >= 4 ? calMonth - 3 : calMonth + 9;
+        const mRec = r.monthly_records.find((m: any) =>
+          (m.calendarMonth === calMonth && (!m.calendarYear || m.calendarYear === curYear)) ||
+          (m.monthIndex === expectedFyIdx && String(r.periodName || '').includes(String(curYear)))
+        );
+        if (mRec && (mRec.status === 'manager_approved' || mRec.status === 'approved' || (mRec.managerScore != null && Number(mRec.managerScore) > 0))) {
+          const val = mRec.managerScore != null ? Number(mRec.managerScore) : Number(mRec.employeeScore || mRec.earnedScore || 0);
+          if (val > 0) return Number(val.toFixed(2));
+        }
+      }
+
+      // 2. Check daily_records falling in current month
+      if (Array.isArray(r.daily_records) && r.daily_records.length > 0) {
+        const dayScores = r.daily_records
+          .filter((d: any) => {
+            if (!d?.date) return false;
+            const dStr = String(d.date).split('T')[0];
+            if (!dStr.startsWith(monthPrefix)) return false;
+            return d.status === 'manager_approved' || d.status === 'approved' || (d.managerScore != null && Number(d.managerScore) > 0);
+          })
+          .map((d: any) => {
+            if (d.managerScore != null && Number(d.managerScore) > 0) return Number(d.managerScore);
+            if (d.earnedScore != null && Number(d.earnedScore) > 0) return Number(d.earnedScore);
+            if (d.employeeScore != null && Number(d.employeeScore) > 0) return Number(d.employeeScore);
+            return 0;
+          })
+          .filter((s: number) => s > 0);
+        if (dayScores.length > 0) {
+          const avg = dayScores.reduce((a: number, b: number) => a + b, 0) / dayScores.length;
+          return Number(avg.toFixed(2));
+        }
+        return null;
+      }
+
+      // 3. Check weekly_records falling in current month
+      if (Array.isArray(r.weekly_records) && r.weekly_records.length > 0) {
+        const weekScores = r.weekly_records
+          .filter((w: any) => {
+            if (!w?.startDate || !w?.endDate) return false;
+            const ws = new Date(w.startDate);
+            const we = new Date(w.endDate);
+            if (isNaN(ws.getTime()) || isNaN(we.getTime())) return false;
+            if (ws > monthEnd || we < monthStart) return false;
+            return w.status === 'manager_approved' || w.status === 'approved' || (w.managerScore != null && Number(w.managerScore) > 0);
+          })
+          .map((w: any) => {
+            if (w.managerScore != null && Number(w.managerScore) > 0) return Number(w.managerScore);
+            if (w.earnedScore != null && Number(w.earnedScore) > 0) return Number(w.earnedScore);
+            if (w.employeeScore != null && Number(w.employeeScore) > 0) return Number(w.employeeScore);
+            return 0;
+          })
+          .filter((s: number) => s > 0);
+        if (weekScores.length > 0) {
+          const avg = weekScores.reduce((a: number, b: number) => a + b, 0) / weekScores.length;
+          return Number(avg.toFixed(2));
+        }
+        return null;
+      }
+
+      // 4. Standalone evaluation: only include if it strictly belongs to current month (skip multi-month quarters / other months)
+      const pLower = String(r.periodName || r.form || '').toLowerCase();
+      const cadence = String(r.frequency || r.cadence || '').toLowerCase();
+      if (cadence === 'quarterly' || cadence === 'yearly') return null;
+
+      const matchesMonthText = (pLower.includes(fullMonthName) || new RegExp(`\\b${shortMonthName}\\b`, 'i').test(pLower)) && pLower.includes(String(curYear));
+      let matchesDateRange = false;
+      const range = getEvaluationDateRange(r);
+      if (range.startDate) {
+        const rStart = range.startDate;
+        const rEnd = range.endDate || range.startDate;
+        const spanDays = Math.abs((rEnd.getTime() - rStart.getTime()) / (1000 * 60 * 60 * 24));
+        if (spanDays <= 35 && rStart <= monthEnd && rEnd >= monthStart) {
+          matchesDateRange = true;
+        }
+      }
+      if (!matchesMonthText && !matchesDateRange) return null;
+
+      const isApproved = r.status === 'approved' ||
+        r.status === 'sm_final_approval' ||
+        r.status === 'Cycle Completed & Approved' ||
+        r.status === 'completed' ||
+        r.managerScore != null;
+      const val = r.managerScore != null ? Number(r.managerScore) : (r.employeeOverallScore != null ? Number(r.employeeOverallScore) : 0);
+      return isApproved && val > 0 ? Number(val.toFixed(2)) : null;
+    };
+
+    // Gather responses belonging to this team for THIS month only
     const teamResponses = responses.filter(r => {
       const info = getEmployeeDisplayInfo(r);
       const rTeam = (info.empInDb?.team || info.teamName || (r as any).team || '').trim();
-      if (rTeam.toLowerCase() !== cleanTeamName.toLowerCase()) return false;
-
-      if (activeEmpResponse?.periodName && r.periodName && activeEmpResponse.periodName === r.periodName) return true;
-      if (activeCycle && r.cycleId && r.cycleId === activeCycle.id) return true;
-      return true;
+      return rTeam.toLowerCase() === cleanTeamName.toLowerCase();
     });
 
-    const empMap = new Map<string, { name: string; code: string; score: number; isMe: boolean }>();
+    const empMap = new Map<string, { name: string; code: string; scores: number[]; isMe: boolean }>();
     teamResponses.forEach(r => {
+      const monthScore = extractCurrentMonthScore(r);
+      if (monthScore == null || monthScore <= 0) return;
+
       const info = getEmployeeDisplayInfo(r);
-      const rawScore = r.managerScore != null ? Number(r.managerScore) : (r.employeeOverallScore != null ? Number(r.employeeOverallScore) : 0);
       const isMe = isResponseForUser(r);
       const key = (info.employeeCode || info.employeeName || '').toLowerCase().trim();
       if (!key) return;
-      if (!empMap.has(key) || rawScore > (empMap.get(key)?.score || 0)) {
+      const existing = empMap.get(key);
+      if (existing) {
+        existing.scores.push(monthScore);
+        if (isMe) existing.isMe = true;
+      } else {
         empMap.set(key, {
           name: info.employeeName,
           code: info.employeeCode,
-          score: rawScore,
+          scores: [monthScore],
           isMe
         });
       }
     });
 
-    if (activeEmpResponse) {
-      const myInfo = getEmployeeDisplayInfo(activeEmpResponse);
-      const myScore = activeEmpResponse.managerScore != null
-        ? Number(activeEmpResponse.managerScore)
-        : (activeEmpResponse.employeeOverallScore != null ? Number(activeEmpResponse.employeeOverallScore) : liveEmployeeScore.overallScore);
-      const myKey = (myInfo.employeeCode || myInfo.employeeName || (user as any)?.first_name || 'me').toLowerCase().trim();
-      if (!empMap.has(myKey) || myScore > (empMap.get(myKey)?.score || 0)) {
-        empMap.set(myKey, {
-          name: myInfo.employeeName || user?.full_name || `${(user as any)?.first_name || ''} ${(user as any)?.last_name || ''}`.trim() || 'You',
-          code: myInfo.employeeCode || '',
-          score: myScore,
-          isMe: true
-        });
-      }
-    }
-
     const membersList = Array.from(empMap.values())
+      .map(m => ({
+        name: m.name,
+        code: m.code,
+        score: Number((m.scores.reduce((a, b) => a + b, 0) / m.scores.length).toFixed(2)),
+        isMe: m.isMe
+      }))
       .sort((a, b) => b.score - a.score)
       .map((m, idx) => ({ ...m, rank: idx + 1 }));
 
@@ -12864,15 +13436,12 @@ export const EvaluationTab: React.FC = () => {
   })();
 
   const periodDisplayLabel = (() => {
-    const raw = activeEmpResponse?.periodName || activeCycle?.periodName || activeCycle?.name || '';
-    if (raw.includes('(')) {
-      const match = raw.match(/-\s*([A-Za-z]+)\)/);
-      const yearMatch = raw.match(/\d{4}/);
-      if (match && yearMatch) {
-        return `${match[1]}'${yearMatch[0].slice(-2)}`;
-      }
-    }
-    return raw || "Sep'26";
+    const now = new Date();
+    const targetDate = now.getDate() <= 10
+      ? new Date(now.getFullYear(), now.getMonth() - 1, 1)
+      : now;
+    const shortMonths = ['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec'];
+    return `${shortMonths[targetDate.getMonth()]}'${String(targetDate.getFullYear()).slice(-2)}`;
   })();
 
   if (isPageLoading) {
@@ -14183,8 +14752,11 @@ export const EvaluationTab: React.FC = () => {
                                     let badgeStr = '';
                                     if (dLockInfo.isApproved) badgeStr = `✅ Approved (${dLockInfo.score != null ? `${dLockInfo.score}%` : ''})`;
                                     else if (dLockInfo.isSubmitted) badgeStr = '⏳ Under Review';
-                                    else if (dLockInfo.isLocked) badgeStr = '🔒 Locked (Future)';
                                     else if (isToday) badgeStr = '🟢 Today (Active)';
+                                    else if (dLockInfo.isWeekOff) badgeStr = 'Week Off';
+                                    else if (dLockInfo.isHoliday) badgeStr = 'Holiday';
+                                    else if (dLockInfo.isLeave) badgeStr = 'Leave';
+                                    else if (dLockInfo.isLocked) badgeStr = '🔒 Locked (Future)';
                                     else badgeStr = '📄 Open';
 
                                     return (
@@ -14887,6 +15459,15 @@ export const EvaluationTab: React.FC = () => {
                         const isLocked = isYearly ? !lockInfo?.isEditable : isEmpSubmitted;
 
                         if (isLocked) {
+                          const dailyLock = isDaily ? (lockInfo as any) : null;
+                          const lockBadgeLabel = dailyLock?.isWeekOff
+                            ? 'Week Off'
+                            : dailyLock?.isHoliday
+                              ? 'Holiday'
+                              : dailyLock?.isLeave
+                                ? 'Leave'
+                                : (isYearly ? 'Locked' : 'Locked');
+
                           return (
                             <span className={`inline-flex items-center gap-1 text-[10px] font-semibold px-2 py-0.5 rounded border ${isYearly && lockInfo?.isLocked
                               ? 'text-slate-700 bg-slate-100 border-slate-200'
@@ -14897,7 +15478,7 @@ export const EvaluationTab: React.FC = () => {
                               {isYearly && lockInfo?.isLocked ? (
                                 <>
                                   <LockClosedIcon className="w-3 h-3 text-slate-500" />
-                                  Locked
+                                  {lockBadgeLabel}
                                 </>
                               ) : isYearly && lockInfo?.isSubmitted ? (
                                 <>
@@ -18063,6 +18644,48 @@ export const EvaluationTab: React.FC = () => {
                             </select>
                           </div>
 
+                          {/* 1b. Responsible Reporting Manager Selector (Visible to HR/Admin) */}
+                          {isHrOrAdmin && (() => {
+                            // Extract distinct managers relevant to this team/department
+                            const relevantEmployees = dbEmployees.filter(e =>
+                              isEmployeeActive(e) && isEmpInSelectedTeam(e, mgrAssignTeamId)
+                            );
+                            const mgrSet = new Set<string>();
+                            relevantEmployees.forEach(e => {
+                              const m = String(e.reporting_manager || (e as any).reportingManager || '').trim();
+                              if (m) mgrSet.add(m);
+                            });
+                            // Also check if any employee themselves is a manager in this team
+                            relevantEmployees.forEach(e => {
+                              const eName = `${e.first_name || ''} ${e.last_name || ''}`.trim() || e.name || '';
+                              if (eName && dbEmployees.some(sub => String(sub.reporting_manager || '').trim().toLowerCase() === eName.toLowerCase())) {
+                                mgrSet.add(eName);
+                              }
+                            });
+                            const availableManagers = Array.from(mgrSet).sort();
+
+                            return (
+                              <div className="bg-white p-3 rounded-xl border border-slate-200/80 shadow-2xs">
+                                <label className="block text-xs font-medium text-slate-600 mb-1.5 flex items-center justify-between">
+                                  <span>Reporting Manager <span className="text-rose-500">*</span></span>
+                                  <span className="text-[10px] font-semibold text-teal-700 bg-teal-50 px-1.5 py-0.5 rounded">
+                                    {availableManagers.length} Available
+                                  </span>
+                                </label>
+                                <select
+                                  value={mgrAssignReportingManager}
+                                  onChange={e => handleMgrReportingManagerChange(e.target.value)}
+                                  className="w-full h-10 px-3 bg-white hover:bg-slate-50/50 focus:bg-white border border-slate-200 rounded-lg text-xs sm:text-sm font-medium text-slate-700 focus:outline-none focus:border-teal-600 focus:ring-1 focus:ring-teal-500/20 transition cursor-pointer"
+                                >
+                                  <option value="all">All Managers ({availableManagers.length})</option>
+                                  {availableManagers.map(mName => (
+                                    <option key={mName} value={mName}>{mName}</option>
+                                  ))}
+                                </select>
+                              </div>
+                            );
+                          })()}
+
                           {/* 2. Frequency Selector */}
                           <div className="bg-white p-3 rounded-xl border border-slate-200/80 shadow-2xs">
                             <label className="block text-xs font-medium text-slate-600 mb-1.5">
@@ -18356,9 +18979,15 @@ export const EvaluationTab: React.FC = () => {
 
                         {/* Assign Members Section */}
                         {(() => {
-                          const baseTeamMembers = managerAssignableEmployees.filter((e: any) =>
-                            isEmployeeActive(e) && isEmpInSelectedTeam(e, mgrAssignTeamId)
-                          );
+                          const baseTeamMembers = managerAssignableEmployees.filter((e: any) => {
+                            if (!isEmployeeActive(e)) return false;
+                            if (!isEmpInSelectedTeam(e, mgrAssignTeamId)) return false;
+                            if (isHrOrAdmin && mgrAssignReportingManager && mgrAssignReportingManager !== 'all') {
+                              const empMgr = String(e.reporting_manager || (e as any).reportingManager || '').trim();
+                              if (empMgr !== mgrAssignReportingManager) return false;
+                            }
+                            return true;
+                          });
 
                           const completedCount = baseTeamMembers.filter((m: any) => getEmpPeriodAssignmentInfo(m).isCompleted).length;
                           const bookedInProgressCount = baseTeamMembers.filter((m: any) => {
@@ -19472,9 +20101,20 @@ export const EvaluationTab: React.FC = () => {
                     </div>
 
                     {/* People Counter Badge */}
-                    <div className="text-[11px] font-bold text-slate-600 bg-slate-100/80 px-2.5 py-1 rounded-md border border-slate-200/60 shrink-0 self-end md:self-auto">
-                      {reportFilteredResponses.length} {reportFilteredResponses.length === 1 ? 'person' : 'people'}
-                    </div>
+                    {(() => {
+                      const uniqPeople = new Set<string>();
+                      reportFilteredResponses.forEach(r => {
+                        const { employeeCode, employeeName } = getEmployeeDisplayInfo(r);
+                        const empKey = String(employeeCode || employeeName || r.id).trim().toLowerCase();
+                        if (empKey) uniqPeople.add(empKey);
+                      });
+                      const uniquePeopleCount = uniqPeople.size;
+                      return (
+                        <div className="text-[11px] font-bold text-slate-600 bg-slate-100/80 px-2.5 py-1 rounded-md border border-slate-200/60 shrink-0 self-end md:self-auto">
+                          {uniquePeopleCount} {uniquePeopleCount === 1 ? 'person' : 'people'}
+                        </div>
+                      );
+                    })()}
                   </div>
                 </div>
 
@@ -21290,7 +21930,7 @@ export const EvaluationTab: React.FC = () => {
                         : (monthsMap.get(effectiveMonthFilter)?.days || curDailyRecords);
 
                       const curDayRec = curDailyRecords.find(d => d.dayIndex === activeMgrYearlyDailyIndex);
-                      const curDayLock = getYearlyDailyLockInfo(activeMgrYearlyDailyIndex, curDailyRecords);
+                      const curDayLock = getYearlyDailyLockInfo(activeMgrYearlyDailyIndex, curDailyRecords, employeeCode);
                       const curDayLabel = curDayRec?.dayLabel || `Day ${activeMgrYearlyDailyIndex}`;
 
                       const minDayIndex = curDailyRecords.length > 0 ? Math.min(...curDailyRecords.map(d => d.dayIndex)) : 1;
@@ -21389,10 +22029,13 @@ export const EvaluationTab: React.FC = () => {
                                   className="w-full bg-white border border-slate-200 text-slate-800 text-xs font-bold rounded-lg px-3 py-2 focus:outline-none focus:ring-2 focus:ring-teal-500 shadow-2xs cursor-pointer"
                                 >
                                   {displayedDays.map(d => {
-                                    const dLock = getYearlyDailyLockInfo(d.dayIndex, curDailyRecords);
+                                    const dLock = getYearlyDailyLockInfo(d.dayIndex, curDailyRecords, employeeCode);
                                     let badgeStr = '';
                                     if (d.status === 'manager_approved') badgeStr = `✅ Approved (${d.managerScore != null ? `${d.managerScore}%` : ''})`;
                                     else if (d.status === 'submitted_to_manager') badgeStr = '⚡ Submitted by Employee (Needs Review)';
+                                    else if (dLock.isWeekOff) badgeStr = 'Week Off';
+                                    else if (dLock.isHoliday) badgeStr = 'Holiday';
+                                    else if (dLock.isLeave) badgeStr = 'Leave';
                                     else if (dLock.isLocked) badgeStr = '🔒 Locked (Future)';
                                     else badgeStr = '📄 Open';
 
@@ -22787,6 +23430,239 @@ export const EvaluationTab: React.FC = () => {
                         </div>
                       )}
 
+                      {/* Manager & Form Cascading Filters (Especially for Departments with Multiple Managers & Forms) */}
+                      {(() => {
+                        // Collect all unique reporting managers & their forms for this department
+                        const deptResponses = responses.filter(r => {
+                          const rDept = (r.teamName || (r as any).team_name || (r as any).department || '').toLowerCase();
+                          const targetDept = (mgrEditTeamName || '').toLowerCase();
+                          return rDept && targetDept && (rDept === targetDept || rDept.includes(targetDept) || targetDept.includes(rDept));
+                        });
+
+                        const managerMap = new Map<string, { id: string; name: string; forms: Set<string> }>();
+                        deptResponses.forEach(r => {
+                          const mgrName = String(r.reportingManager || (r as any).reporting_manager || (r as any).managerName || '').trim();
+                          const mgrId = String((r as any).reporting_manager_id || (r as any).reportingManagerId || (r as any).managerId || '').trim();
+                          const formName = String((r as any).form || r.periodName || '').trim();
+
+                          if (mgrName) {
+                            if (!managerMap.has(mgrName)) {
+                              managerMap.set(mgrName, { id: mgrId, name: mgrName, forms: new Set<string>() });
+                            }
+                            if (formName) {
+                              managerMap.get(mgrName)!.forms.add(formName);
+                            }
+                          }
+                        });
+
+                        // Also inspect dbEmployees in this department to catch managers and unassigned members (e.g. Madhu Malini N S)
+                        dbEmployees.forEach(e => {
+                          const eDept = (e.department || (e as any).team || '').toLowerCase();
+                          const targetDept = (mgrEditTeamName || '').toLowerCase();
+                          if (eDept && targetDept && (eDept === targetDept || eDept.includes(targetDept) || targetDept.includes(eDept))) {
+                            const mgrName = String(e.reporting_manager || '').trim();
+                            if (mgrName) {
+                              if (!managerMap.has(mgrName)) {
+                                managerMap.set(mgrName, { id: '', name: mgrName, forms: new Set<string>() });
+                              }
+                            }
+                          }
+                        });
+
+                        const uniqueManagers = Array.from(managerMap.values()).sort((a, b) => a.name.localeCompare(b.name));
+
+                        // If department has multiple managers or forms, render this selector
+                        if (uniqueManagers.length === 0) return null;
+
+                        const selectedMgrObj = uniqueManagers.find(m => m.name === mgrEditSelectedManagerName);
+                        const availableForms = selectedMgrObj
+                          ? Array.from(selectedMgrObj.forms)
+                          : Array.from(new Set(uniqueManagers.flatMap(m => Array.from(m.forms))));
+
+                        const handleManagerChange = (newMgrName: string) => {
+                          setMgrEditSelectedManagerName(newMgrName);
+
+                          // Find available forms for this manager
+                          let formsForThisMgr: string[] = [];
+                          if (newMgrName === 'all') {
+                            formsForThisMgr = Array.from(new Set(uniqueManagers.flatMap(m => Array.from(m.forms))));
+                            setMgrEditSelectedFormTitle('all');
+                          } else {
+                            const mgrObj = uniqueManagers.find(m => m.name === newMgrName);
+                            formsForThisMgr = mgrObj ? Array.from(mgrObj.forms) : [];
+                            if (formsForThisMgr.length === 1) {
+                              // Automatically select the single form and load its deliverables for this exact manager!
+                              handleFormChange(formsForThisMgr[0], newMgrName);
+                            } else {
+                              setMgrEditSelectedFormTitle('all');
+                            }
+                          }
+
+                          // Dynamically scope team members from both responses AND dbEmployees
+                          const matchingEmps = new Set<string>();
+                          deptResponses
+                            .filter(r => newMgrName === 'all' || String(r.reportingManager || (r as any).reporting_manager || (r as any).managerName || '').trim() === newMgrName)
+                            .forEach(r => {
+                              const sid = String(r.employeeId || r.employeeCode || '');
+                              if (sid) matchingEmps.add(sid);
+                            });
+
+                          // Also include from dbEmployees under this manager
+                          dbEmployees
+                            .filter(e => {
+                              const eDept = (e.department || (e as any).team || '').toLowerCase();
+                              const targetDept = (mgrEditTeamName || '').toLowerCase();
+                              const matchDept = eDept && targetDept && (eDept === targetDept || eDept.includes(targetDept) || targetDept.includes(eDept));
+                              const matchMgr = newMgrName === 'all' || String(e.reporting_manager || '').trim() === newMgrName;
+                              return matchDept && matchMgr;
+                            })
+                            .forEach(e => {
+                              const sid = String(e.employee_id || '');
+                              if (sid) matchingEmps.add(sid);
+                            });
+
+                          if (matchingEmps.size > 0) {
+                            setMgrEditSelectedEmpIds(Array.from(matchingEmps));
+                          }
+                        };
+
+                        const handleFormChange = (newFormTitle: string, managerOverride?: string) => {
+                          setMgrEditSelectedFormTitle(newFormTitle);
+                          if (newFormTitle === 'all') return;
+
+                          const effectiveMgrName = managerOverride !== undefined ? managerOverride : mgrEditSelectedManagerName;
+
+                          // Find a response matching BOTH the selected manager (if not 'all') and form title
+                          const sampleResp =
+                            (effectiveMgrName !== 'all'
+                              ? deptResponses.find(r =>
+                                  String((r as any).form || r.periodName || '').trim() === newFormTitle &&
+                                  String(r.reportingManager || (r as any).reporting_manager || (r as any).managerName || '').trim() === effectiveMgrName
+                                )
+                              : undefined) ||
+                            deptResponses.find(r => String((r as any).form || r.periodName || '').trim() === newFormTitle);
+
+                          if (sampleResp) {
+                            setMgrEditFormName((sampleResp as any).form || sampleResp.periodName || newFormTitle);
+                            setMgrEditPeriod(sampleResp.periodName || (sampleResp as any).form || newFormTitle);
+                            if (sampleResp.cycleId) {
+                              setMgrEditCycleId(sampleResp.cycleId);
+                              const matchedCycle = cycles.find(c => c.id === sampleResp.cycleId);
+                              if (matchedCycle) setMgrEditTargetCycle(matchedCycle);
+                            }
+
+                            const rCats =
+                              (sampleResp as any).categories ||
+                              (sampleResp as any).metrics_data?.categories ||
+                              cycles.find(c => c.id === sampleResp.cycleId)?.categories;
+                            if (rCats && Array.isArray(rCats) && rCats.length > 0) {
+                              setMgrEditCategories(JSON.parse(JSON.stringify(rCats)));
+                            }
+
+                            const rCadence = getResponseCadence(sampleResp);
+                            setMgrEditCadence(rCadence);
+
+                            // Select employees who have this form (and match selected manager if any)
+                            const formEmpIds = deptResponses
+                              .filter(r => {
+                                const matchForm = String((r as any).form || r.periodName || '').trim() === newFormTitle;
+                                const matchMgr = effectiveMgrName === 'all' || String(r.reportingManager || (r as any).reporting_manager || (r as any).managerName || '').trim() === effectiveMgrName;
+                                return matchForm && matchMgr;
+                              })
+                              .map(r => String(r.employeeId || r.employeeCode || ''))
+                              .filter(Boolean);
+                            if (formEmpIds.length > 0) {
+                              setMgrEditSelectedEmpIds(Array.from(new Set(formEmpIds)));
+                            }
+                          }
+                        };
+
+                        if (!isHrOrAdmin) {
+                          // For a Manager (e.g. Murali B): Always show their specific evaluation form selector!
+                          const myForms = selectedMgrObj ? Array.from(selectedMgrObj.forms) : availableForms;
+                          return (
+                            <div className="bg-white p-3.5 rounded-2xl border border-teal-200/90 shadow-2xs space-y-2.5">
+                              <div className="flex items-center justify-between">
+                                <span className="text-xs font-bold text-slate-800 flex items-center gap-2">
+                                  <span className="w-2 h-2 rounded-full bg-teal-600" />
+                                  Evaluation Form
+                                </span>
+                                <span className="text-[10px] font-semibold text-slate-400">
+                                  {myForms.length} Form{myForms.length > 1 ? 's' : ''} under {mgrEditSelectedManagerName || 'You'}
+                                </span>
+                              </div>
+                              <div className="w-full sm:w-2/3 pt-0.5">
+                                <label className="block text-[11px] font-semibold text-slate-600 mb-1">
+                                  Select Form to Edit
+                                </label>
+                                <select
+                                  value={mgrEditSelectedFormTitle}
+                                  onChange={e => handleFormChange(e.target.value)}
+                                  className="w-full h-8 px-2.5 bg-slate-50 border border-slate-200 rounded-xl text-xs font-medium text-slate-800 focus:outline-none focus:border-teal-600 focus:bg-white shadow-2xs cursor-pointer transition"
+                                >
+                                  {myForms.map(f => (
+                                    <option key={f} value={f}>
+                                      {f}
+                                    </option>
+                                  ))}
+                                </select>
+                              </div>
+                            </div>
+                          );
+                        }
+
+                        return (
+                          <div className="bg-white p-3.5 rounded-2xl border border-teal-200/90 shadow-2xs space-y-2.5">
+                            <div className="flex items-center justify-between">
+                              <span className="text-xs font-bold text-slate-800 flex items-center gap-2">
+                                <span className="w-2 h-2 rounded-full bg-teal-600" />
+                                Department Manager & Form Filter
+                              </span>
+                              <span className="text-[10px] font-semibold text-slate-400">
+                                {uniqueManagers.length} Manager{uniqueManagers.length > 1 ? 's' : ''} in {mgrEditTeamName}
+                              </span>
+                            </div>
+                            <div className="grid grid-cols-1 sm:grid-cols-2 gap-3 pt-0.5">
+                              <div>
+                                <label className="block text-[11px] font-semibold text-slate-600 mb-1">
+                                  1. Select Manager
+                                </label>
+                                <select
+                                  value={mgrEditSelectedManagerName}
+                                  onChange={e => handleManagerChange(e.target.value)}
+                                  className="w-full h-8 px-2.5 bg-slate-50 border border-slate-200 rounded-xl text-xs font-medium text-slate-800 focus:outline-none focus:border-teal-600 focus:bg-white shadow-2xs cursor-pointer transition"
+                                >
+                                  <option value="all">All Managers ({uniqueManagers.length})</option>
+                                  {uniqueManagers.map(m => (
+                                    <option key={m.name} value={m.name}>
+                                      {m.name} ({m.forms.size} Form{m.forms.size > 1 ? 's' : ''})
+                                    </option>
+                                  ))}
+                                </select>
+                              </div>
+
+                              <div>
+                                <label className="block text-[11px] font-semibold text-slate-600 mb-1">
+                                  2. Select Evaluation Form
+                                </label>
+                                <select
+                                  value={mgrEditSelectedFormTitle}
+                                  onChange={e => handleFormChange(e.target.value)}
+                                  className="w-full h-8 px-2.5 bg-slate-50 border border-slate-200 rounded-xl text-xs font-medium text-slate-800 focus:outline-none focus:border-teal-600 focus:bg-white shadow-2xs cursor-pointer transition"
+                                >
+                                  <option value="all">All Forms ({availableForms.length})</option>
+                                  {availableForms.map(f => (
+                                    <option key={f} value={f}>
+                                      {f}
+                                    </option>
+                                  ))}
+                                </select>
+                              </div>
+                            </div>
+                          </div>
+                        );
+                      })()}
+
                       {mgrEditEffectiveOption === 'tomorrow' && (
                         <div className="flex items-center gap-2 px-3 py-2 rounded-xl bg-teal-50/70 border border-teal-200 text-teal-900 text-[11px] animate-in fade-in duration-150">
                           <span className="w-1.5 h-1.5 rounded-full bg-teal-600 shrink-0" />
@@ -22807,7 +23683,7 @@ export const EvaluationTab: React.FC = () => {
                     const addedIds = new Set<string>();
 
                     // 1. Direct members passed from the table (exact team members under this manager)
-                    if (mgrEditDirectMembers && mgrEditDirectMembers.length > 0) {
+                    if (mgrEditDirectMembers && mgrEditDirectMembers.length > 0 && mgrEditSelectedManagerName === 'all' && mgrEditSelectedFormTitle === 'all') {
                       mgrEditDirectMembers.forEach(m => {
                         const strId = String(m.employeeCode || m.response?.employeeId || m.response?.employeeCode || '');
                         if (strId && !addedIds.has(strId)) {
@@ -22852,13 +23728,14 @@ export const EvaluationTab: React.FC = () => {
                       }
                     });
 
-                    // 4. Fallback to dbEmployees matching team name
-                    if (foundEmps.length === 0 && mgrEditTeamName) {
+                    // 4. Always include all dbEmployees matching this department so unassigned members (e.g. Madhu Malini N S & team) are never omitted
+                    if (mgrEditTeamName) {
                       dbEmployees.forEach(e => {
                         const strId = String(e.employee_id || '');
                         if (strId && !addedIds.has(strId)) {
-                          const eTeam = String(e.team || e.department || '').toLowerCase();
-                          if (eTeam === mgrEditTeamName.toLowerCase()) {
+                          const eTeam = String(e.department || (e as any).team || '').toLowerCase();
+                          const targetTeam = mgrEditTeamName.toLowerCase();
+                          if (eTeam === targetTeam || eTeam.includes(targetTeam) || targetTeam.includes(eTeam)) {
                             addedIds.add(strId);
                             foundEmps.push(e);
                           }
@@ -22866,7 +23743,28 @@ export const EvaluationTab: React.FC = () => {
                       });
                     }
 
-                    return foundEmps;
+                    // Filter found team members according to the selected Manager & Form filter
+                    const filteredByMgrAndForm = foundEmps.filter(emp => {
+                      const empId = String(emp.employee_id || '');
+                      const matchingResp = responses.find(r => {
+                        const rEmpId = String(r.employeeId || r.employeeCode || '');
+                        return rEmpId === empId;
+                      });
+
+                      if (mgrEditSelectedManagerName !== 'all') {
+                        const rMgr = String(matchingResp?.reportingManager || (matchingResp as any)?.reporting_manager || (matchingResp as any)?.managerName || emp.reporting_manager || '').trim();
+                        if (rMgr !== mgrEditSelectedManagerName) return false;
+                      }
+
+                      if (mgrEditSelectedFormTitle !== 'all') {
+                        const rForm = String((matchingResp as any)?.form || matchingResp?.periodName || '').trim();
+                        if (rForm && rForm !== mgrEditSelectedFormTitle) return false;
+                      }
+
+                      return true;
+                    });
+
+                    return filteredByMgrAndForm;
                   })();
 
                   if (teamMembers.length === 0) return null;
@@ -23205,11 +24103,11 @@ export const EvaluationTab: React.FC = () => {
                                   <th className="px-3 py-2 w-24 text-center">Score %</th>
                                   <th className="px-3 py-2 w-24 text-center">Unit</th>
                                   <th className="px-3 py-2 w-24 text-center">Type</th>
-                                  <th className="px-2 py-2 w-10 text-center"></th>
+                                  <th className="px-2 py-2 w-20 text-center">Actions</th>
                                 </tr>
                               </thead>
                               <tbody className="divide-y divide-slate-100">
-                                {cat.kpis.map(kpi => {
+                                {cat.kpis.map((kpi, kpiIdx) => {
                                   const isNeg = isNegativeKpi(kpi);
                                   return (
                                     <tr key={kpi.id} className={`transition ${isNeg ? 'bg-rose-50/25 hover:bg-rose-50/50' : 'hover:bg-slate-50/50'}`}>
@@ -23274,14 +24172,34 @@ export const EvaluationTab: React.FC = () => {
                                         </button>
                                       </td>
                                       <td className="px-2 py-2 align-middle text-center">
-                                        <button
-                                          type="button"
-                                          onClick={() => handleMgrDeleteEditKPI(cat.id, kpi.id)}
-                                          className="p-1 text-slate-400 hover:text-rose-600 rounded-lg transition cursor-pointer"
-                                          title="Delete deliverable"
-                                        >
-                                          <TrashIcon className="w-3.5 h-3.5" />
-                                        </button>
+                                        <div className="flex items-center justify-center gap-1">
+                                          <button
+                                            type="button"
+                                            disabled={kpiIdx === 0}
+                                            onClick={() => handleMgrMoveEditKPI(cat.id, kpiIdx, 'up')}
+                                            className="p-1 text-slate-400 hover:text-teal-700 hover:bg-teal-50 disabled:opacity-20 disabled:hover:bg-transparent disabled:hover:text-slate-400 disabled:cursor-not-allowed rounded-md transition cursor-pointer"
+                                            title="Move Up"
+                                          >
+                                            <ChevronUpIcon className="w-3.5 h-3.5 stroke-[2.5]" />
+                                          </button>
+                                          <button
+                                            type="button"
+                                            disabled={kpiIdx === cat.kpis.length - 1}
+                                            onClick={() => handleMgrMoveEditKPI(cat.id, kpiIdx, 'down')}
+                                            className="p-1 text-slate-400 hover:text-teal-700 hover:bg-teal-50 disabled:opacity-20 disabled:hover:bg-transparent disabled:hover:text-slate-400 disabled:cursor-not-allowed rounded-md transition cursor-pointer"
+                                            title="Move Down"
+                                          >
+                                            <ChevronDownIcon className="w-3.5 h-3.5 stroke-[2.5]" />
+                                          </button>
+                                          <button
+                                            type="button"
+                                            onClick={() => handleMgrDeleteEditKPI(cat.id, kpi.id)}
+                                            className="p-1 text-slate-400 hover:text-rose-600 hover:bg-rose-50 rounded-md transition cursor-pointer"
+                                            title="Delete deliverable"
+                                          >
+                                            <TrashIcon className="w-3.5 h-3.5" />
+                                          </button>
+                                        </div>
                                       </td>
                                     </tr>
                                   );

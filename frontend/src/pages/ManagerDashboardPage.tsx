@@ -1960,7 +1960,8 @@ const ManagerDashboardPage = () => {
                               <div style={{ position: "relative", flexShrink: 0 }}>
                                 {member.profile_image ? (
                                   <img
-                                    src={getProfileImageUrl(member.profile_image, member.employee_id || member.id)}
+                                    // Use strictly company employee_id (no member.id fallback) for /employees/image/:id.
+                                    src={getProfileImageUrl(member.profile_image, member.employee_id)}
                                     alt={member.name}
                                     style={{
                                       width: "52px",
@@ -2541,7 +2542,8 @@ const ManagerDashboardPage = () => {
                                 <div style={{ display: "flex", alignItems: "center", gap: "10px" }}>
                                   {member.profile_image ? (
                                     <img
-                                      src={getProfileImageUrl(member.profile_image, member.employee_id || member.id)}
+                                      // Use strictly company employee_id (no member.id fallback) for /employees/image/:id.
+                                      src={getProfileImageUrl(member.profile_image, member.employee_id)}
                                       alt={member.name}
                                       style={{ width: "36px", height: "36px", borderRadius: "10px", objectFit: "cover" }}
                                     />
@@ -2932,7 +2934,8 @@ const ManagerDashboardPage = () => {
               <div style={{ display: "flex", alignItems: "center", gap: "14px" }}>
                 {historyModalUser.profile_image ? (
                   <img
-                    src={getProfileImageUrl(historyModalUser.profile_image, historyModalUser.employee_id || historyModalUser.id)}
+                    // Use strictly company employee_id (no historyModalUser.id fallback) for /employees/image/:id.
+                    src={getProfileImageUrl(historyModalUser.profile_image, historyModalUser.employee_id)}
                     alt={historyModalUser.name}
                     style={{ width: "48px", height: "48px", borderRadius: "14px", objectFit: "cover" }}
                   />
@@ -3191,24 +3194,45 @@ const ManagerDashboardPage = () => {
                                   );
                                 })}
                                 {record.is_one_day_wages && record.wages_status && (
-                                  <span
-                                    title={`One Day Wages: ${record.wages_status}`}
-                                    style={{
-                                      display: "inline-flex",
-                                      alignItems: "center",
-                                      gap: "4px",
-                                      padding: "2px 8px",
-                                      borderRadius: "999px",
-                                      background: record.wages_status === "Approved" ? "#fef3c7" : "#f9fafb",
-                                      border: `1px solid ${record.wages_status === "Approved" ? "#fbbf24" : "#e2e8f0"}`,
-                                      color: record.wages_status === "Approved" ? "#92400e" : "#64748b",
-                                      fontSize: "10px",
-                                      fontWeight: 800,
-                                      whiteSpace: "nowrap",
-                                    }}
-                                  >
-                                    ⭐ ODW: {record.wages_status}
-                                  </span>
+                                  record.wages_type === "overtime" ? (
+                                    <span
+                                      title="12+ Hours Overtime Day (Approved Compensation)"
+                                      style={{
+                                        display: "inline-flex",
+                                        alignItems: "center",
+                                        gap: "4px",
+                                        padding: "2px 8px",
+                                        borderRadius: "999px",
+                                        background: "#ecfdf5",
+                                        border: "1px solid #6ee7b7",
+                                        color: "#065f46",
+                                        fontSize: "10px",
+                                        fontWeight: 800,
+                                        whiteSpace: "nowrap",
+                                      }}
+                                    >
+                                      ✨ Overtime ODW: {record.wages_status}
+                                    </span>
+                                  ) : (
+                                    <span
+                                      title={`One Day Wages: ${record.wages_status}`}
+                                      style={{
+                                        display: "inline-flex",
+                                        alignItems: "center",
+                                        gap: "4px",
+                                        padding: "2px 8px",
+                                        borderRadius: "999px",
+                                        background: record.wages_status === "Approved" ? "#fef3c7" : "#f9fafb",
+                                        border: `1px solid ${record.wages_status === "Approved" ? "#fbbf24" : "#e2e8f0"}`,
+                                        color: record.wages_status === "Approved" ? "#92400e" : "#64748b",
+                                        fontSize: "10px",
+                                        fontWeight: 800,
+                                        whiteSpace: "nowrap",
+                                      }}
+                                    >
+                                      ⭐ ODW: {record.wages_status}
+                                    </span>
+                                  )
                                 )}
                                 {record.has_permission && (
                                   <span
