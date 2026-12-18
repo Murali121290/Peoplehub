@@ -1809,7 +1809,9 @@ def export_rankings_matrix():
                         recorded_dates.add(cur_a)
                 cur_a += timedelta(days=1)
 
-            rep_mgr = (getattr(ke, 'reporting_manager', None) or (getattr(emp, 'reporting_manager', None) if emp else None) or "").strip()
+            # Employee directory is the source of truth; the evaluation's saved manager is only a fallback
+            # (an HR-assigned evaluation may have saved the assigner, e.g. "HR Admin").
+            rep_mgr = ((getattr(emp, 'reporting_manager', None) if emp else None) or getattr(ke, 'reporting_manager', None) or "").strip()
             rec = {
                 "emp_obj": emp,
                 "dept": dept,
@@ -1823,7 +1825,7 @@ def export_rankings_matrix():
                 "approved_leave_days": approved_leave_days,
                 "daily_att_status": daily_att_status,
                 "worked_dates": worked_dates,
-                "cadence_type": "daily",
+                "cadence_type": None,  # set from the evaluation records below (daily / weekly / periodic)
                 "direct_eval_score": None,
                 "daily_scores": {},
             }
@@ -1875,10 +1877,20 @@ def export_rankings_matrix():
                 except Exception:
                     m_data = {}
 
+            # The frequency the manager chose when assigning the metrics decides the layout
+            # (daily / weekly -> date-wise table, monthly -> single Monthly Score).
+            # Older evaluations without it fall back to detecting from their records below.
+            assigned_freq = str((m_data.get("milestone_frequency") if isinstance(m_data, dict) else "") or "").strip().lower()
+            if emp_rec.get("cadence_type") is None and assigned_freq in ("daily", "weekly"):
+                emp_rec["cadence_type"] = assigned_freq
+            elif emp_rec.get("cadence_type") is None and assigned_freq in ("monthly", "quarterly"):
+                emp_rec["cadence_type"] = "periodic"
+
             # 1. Process daily_records (for daily cadence evaluations)
             daily_recs = m_data.get("daily_records", []) if isinstance(m_data, dict) else []
             if isinstance(daily_recs, list) and len(daily_recs) > 0:
-                emp_rec["cadence_type"] = "daily"
+                if emp_rec.get("cadence_type") is None:
+                    emp_rec["cadence_type"] = "daily"
                 for d in daily_recs:
                     d_str = d.get("date")
                     if not d_str or d_str not in date_cols:
@@ -1899,10 +1911,34 @@ def export_rankings_matrix():
             weekly_recs = m_data.get("weekly_records", []) if isinstance(m_data, dict) else []
             monthly_recs = m_data.get("monthly_records", []) if isinstance(m_data, dict) else []
 
+            def _merge_kpi_entries(cats, entries):
+                """Milestone records keep the template in `categories` and the filled values in
+                `kpiEntries` ({kpi_id: {...}}); overlay them so each KPI carries its actuals/scores."""
+                if not isinstance(entries, dict) or not entries:
+                    return cats
+                merged = []
+                for cat in cats:
+                    if not isinstance(cat, dict):
+                        continue
+                    nc = dict(cat)
+                    nc["kpis"] = [({**k, **(entries.get(k.get("id")) or {})} if isinstance(k, dict) else k)
+                                  for k in (cat.get("kpis") or [])]
+                    merged.append(nc)
+                return merged
+
+            def _clean_remark(v):
+                t = str(v or "").strip()
+                # Auto-filled placeholder ("November Monthly Progress Actuals") is not a real remark
+                if not t or re.fullmatch(r"[A-Za-z]+ (Monthly|Weekly|Quarterly) Progress Actuals", t):
+                    return ""
+                return t
+
             def _apply_range_records(recs, cadence_label, set_direct_score=False):
                 if not isinstance(recs, list) or len(recs) == 0:
                     return
-                if emp_rec.get("cadence_type") != "daily":
+                # First detected cadence wins: daily > weekly > monthly, so roll-up
+                # records (daily -> weekly -> monthly) don't relabel the employee.
+                if emp_rec.get("cadence_type") is None:
                     emp_rec["cadence_type"] = cadence_label
                 for rec in recs:
                     r_start_str = rec.get("startDate")
@@ -1928,6 +1964,28 @@ def export_rankings_matrix():
                         r_val = "Approval needed"
                     else:
                         r_val = "Not Filled"
+
+                    # Weekly milestones keep their own (start, end) -> value so the sheet can show
+                    # one column per week instead of repeating the weekly score on every day.
+                    if cadence_label == "weekly":
+                        emp_rec.setdefault("week_cells", {})[(rs_d, re_d)] = r_val
+
+                    # Deliverable-level detail (target / weight / earned / manager score) for the Details sheet
+                    if isinstance(rec.get("categories"), list) and rec.get("categories"):
+                        _dl = emp_rec.setdefault("deliverables", {})
+                        if (rs_d, re_d) not in _dl:
+                            _dl[(rs_d, re_d)] = {"cadence": cadence_label, "status": r_val,
+                                                 "categories": _merge_kpi_entries(rec["categories"], rec.get("kpiEntries")),
+                                                 "emp_remark": _clean_remark(rec.get("employeeRemarks")),
+                                                 "mgr_remark": _clean_remark(rec.get("managerRemarks"))}
+
+                    # Milestone-level remarks (shown in the ranking table)
+                    _er = _clean_remark(rec.get("employeeRemarks") or rec.get("employee_remark"))
+                    _mr = _clean_remark(rec.get("managerRemarks") or rec.get("manager_remark"))
+                    if _er:
+                        emp_rec.setdefault("emp_remarks", []).append(_er)
+                    if _mr:
+                        emp_rec.setdefault("mgr_remarks", []).append(_mr)
 
                     for d_str in date_cols:
                         try:
@@ -1961,6 +2019,21 @@ def export_rankings_matrix():
                     is_subm = (st in ["submitted_to_manager", "submitted", "manager_review"]) or ("submit" in st)
 
                     emp_rec["cadence_type"] = "periodic"
+                    # metrics_data is either {"categories": [...], ...} or (older rows) the category list itself
+                    _cats = ke.metrics_data if isinstance(ke.metrics_data, list) else (m_data.get("categories") if isinstance(m_data, dict) else None)
+                    if isinstance(_cats, list) and _cats:
+                        emp_rec.setdefault("deliverables", {}).setdefault((from_d, to_d), {
+                            "cadence": "periodic",
+                            "status": ("Approved" if is_appr else "Approval needed" if is_subm else "Not Filled"),
+                            "categories": _cats,
+                            "emp_remark": _clean_remark(getattr(ke, "employee_remark", None)),
+                            "mgr_remark": _clean_remark(getattr(ke, "manager_remark", None))})
+                    _er = _clean_remark(getattr(ke, "employee_remark", None))
+                    _mr = _clean_remark(getattr(ke, "manager_remark", None))
+                    if _er:
+                        emp_rec.setdefault("emp_remarks", []).append(_er)
+                    if _mr:
+                        emp_rec.setdefault("mgr_remarks", []).append(_mr)
                     if is_appr:
                         period_val = round(float(mgr_sc if mgr_sc is not None else emp_sc or 0), 2)
                         emp_rec["direct_eval_score"] = period_val
@@ -2061,6 +2134,20 @@ def export_rankings_matrix():
         if not teams_to_export and not selected_manager_param:
             teams_to_export = emp_records_by_team
 
+        # "All Teams" from a manager's screen sends the teams in their scope (?teams=A&teams=B).
+        # Limit the export to those teams instead of every team in the company.
+        allowed_teams = {t.strip().lower() for t in request.args.getlist("teams") if t and t.strip()}
+        if allowed_teams:
+            scoped = {}
+            for t_k, members in teams_to_export.items():
+                kept = [
+                    m for m in members
+                    if (m.get("team") or t_k.split(" (")[0]).strip().lower() in allowed_teams
+                ]
+                if kept:
+                    scoped[t_k] = kept
+            teams_to_export = scoped
+
         banner_title_font = Font(name="Calibri", size=13, bold=True, color="1F7A8C")
         banner_sub_font = Font(name="Calibri", size=9, italic=True, color="64748B")
 
@@ -2097,16 +2184,24 @@ def export_rankings_matrix():
                             continue
                     num_scs.append(float(v))
 
-                # Formula: Total score on present working days divided by (standard working days + extra worked holidays/weekoffs - up to 1.0 excused approved leave)
-                extra_worked_days = sum(
-                    1 for d_str in (m.get("worked_dates") or set())
-                    if d_str in date_cols and (
-                        (lambda dt_v: is_date_week_off(dt_v) or dt_v in holiday_dates)(date.fromisoformat(d_str))
+                if m.get("cadence_type") == "daily":
+                    # Formula: Total score on present working days divided by (standard working days + extra worked holidays/weekoffs - up to 1.0 excused approved leave)
+                    extra_worked_days = sum(
+                        1 for d_str in (m.get("worked_dates") or set())
+                        if d_str in date_cols and (
+                            (lambda dt_v: is_date_week_off(dt_v) or dt_v in holiday_dates)(date.fromisoformat(d_str))
+                        )
                     )
-                )
-                excused_leave = min(1.0, float(m.get("approved_leave_days", 0.0) or 0.0))
-                emp_working_days = max(1.0, float(standard_working_days) + extra_worked_days - excused_leave)
-                avg_sc = round((sum(num_scs) / emp_working_days), 2) if num_scs else -1.0
+                    excused_leave = min(1.0, float(m.get("approved_leave_days", 0.0) or 0.0))
+                    emp_working_days = max(1.0, float(standard_working_days) + extra_worked_days - excused_leave)
+                    avg_sc = round((sum(num_scs) / emp_working_days), 2) if num_scs else -1.0
+                else:
+                    if m.get("direct_eval_score") is not None:
+                        avg_sc = round(float(m["direct_eval_score"]), 2)
+                    elif num_scs:
+                        avg_sc = round((sum(num_scs) / len(num_scs)), 2)
+                    else:
+                        avg_sc = -1.0
 
                 m["calc_avg_score"] = avg_sc
                 if avg_sc >= 0:
@@ -2275,11 +2370,21 @@ def export_rankings_matrix():
                 c_sc.border = top_perf_box_border
             return start_row + 1 + len(top_3) + 1  # one spacer row
 
-        def write_total_row(ws, row, label, member_count, averages, present, absent):
+        def write_total_row(ws, row, label, member_count, averages, present, absent, compact=False, n_week_cols=None):
             ws.row_dimensions[row].height = 24
             avg_txt = f"{round(sum(averages) / len(averages), 1)}%" if averages else "—"
-            vals = ["", "", label, "", f"{member_count} Members"] + ["" for _ in date_cols] + [
-                avg_txt, standard_working_days, round(present, 1), round(absent, 1)
+            # Match the layout of the table above it:
+            #   compact=True  -> monthly table (Score + Status, no date columns)
+            #   n_week_cols=N -> weekly table (one column per week)
+            #   default       -> daily table (one column per date)
+            if compact:
+                middle = [avg_txt, ""]
+            elif n_week_cols is not None:
+                middle = ["" for _ in range(n_week_cols)] + [avg_txt]
+            else:
+                middle = ["" for _ in date_cols] + [avg_txt]
+            vals = ["", "", label, "", f"{member_count} Members"] + middle + [
+                standard_working_days, round(present, 1), round(absent, 1)
             ]
             for col_i, v in enumerate(vals, 1):
                 cell = ws.cell(row, col_i, v)
@@ -2287,6 +2392,330 @@ def export_rankings_matrix():
                 cell.font = total_font
                 cell.border = total_border
                 cell.alignment = left_align if col_i in [3, 5] else center_align
+
+        monthly_headers = ["S.No", "Department", "Team", "Emp Code", "Name Of the Employee",
+                           "Monthly Score", "Status", "Working Days", "Present Days", "Absent Days"]
+
+        def monthly_status(emp):
+            vals = list((emp.get("daily_scores") or {}).values())
+            if emp.get("calc_avg_score", -1.0) >= 0:
+                return "Approved", None, None
+            if "Approval needed" in vals:
+                return "Approval needed", approval_fill, approval_font
+            return "Not Filled", not_filled_fill, not_filled_font
+
+        ranking_headers = ["Rank", "Name Of the Employee", "Emp Code", "Reporting Manager", "Score", "Status",
+                           "Employee Remarks", "Manager Remarks"]
+
+        def _join_remarks(lst):
+            out, seen = [], set()
+            for t in lst or []:
+                # Older rows store per-KPI remarks joined with "; " (often repeated) - keep each once
+                for part in re.split(r";\s*|\n", str(t)):
+                    part = part.strip().rstrip(".").strip()
+                    if not part or re.fullmatch(r"[?\s]+", part):
+                        continue
+                    key = part.lower()
+                    if key not in seen:
+                        seen.add(key)
+                        out.append(part)
+            return "\n".join(out) if out else "—"
+
+        def _cat_key(name):
+            # "Productivity (Number of Active Projects)" and "Productivity" are the same category
+            return re.split(r"\s*\(", str(name or "").strip(), 1)[0].strip() or "Other"
+
+        def emp_category_scores(emp):
+            """{category: (score, weight)} from the saved deliverables: manager score where given,
+            else the employee's earned score, capped at the category weight (same as the evaluation screen).
+            Several milestones in the period (e.g. weekly) are averaged."""
+            acc = {}
+            for d in (emp.get("deliverables") or {}).values():
+                if d.get("status") in ("Not Filled",):
+                    continue
+                for cat in d.get("categories") or []:
+                    if not isinstance(cat, dict):
+                        continue
+                    try:
+                        w = float(cat.get("weightage"))
+                    except (TypeError, ValueError):
+                        continue
+                    if w <= 0:
+                        continue
+                    tot, any_val = 0.0, False
+                    for k in cat.get("kpis") or []:
+                        if not isinstance(k, dict):
+                            continue
+                        v = k.get("managerScore", k.get("manager_score"))
+                        if v in (None, ""):
+                            v = k.get("earnedScore", k.get("earned_score"))
+                        try:
+                            tot += float(v)
+                            any_val = True
+                        except (TypeError, ValueError):
+                            pass
+                    if not any_val:
+                        continue
+                    acc.setdefault(_cat_key(cat.get("name")), []).append((min(tot, w), w))
+            return {c: (sum(x for x, _ in v) / len(v), sum(y for _, y in v) / len(v)) for c, v in acc.items()}
+
+        def write_team_ranking(ws, start_row, team_name, members_list, managers_map):
+            """'All Employees' ranking table under the overall Top Performers card.
+            One row per employee: score, category-wise breakdown (colour coded), strongest /
+            weakest category and remarks. Returns next free row."""
+            mgr_of = {id(m): mgr for mgr, ms in managers_map.items() for m in ms}
+            _last_day = calendar.monthrange(end_date.year, end_date.month)[1]
+            if start_date.day == 1 and end_date.day == _last_day and (start_date.year, start_date.month) == (end_date.year, end_date.month):
+                period_word = start_date.strftime("%B %Y")
+            else:
+                period_word = f"{start_date.strftime('%d %b')} - {end_date.strftime('%d %b %Y')}"
+
+            # Category breakdown + remarks belong to monthly (periodic) forms only - daily/weekly
+            # people are already shown date-wise / week-wise below, so they get no category columns.
+            _is_periodic = lambda e: e.get("cadence_type") not in ("daily", "weekly")
+            cat_scores = {id(e): (emp_category_scores(e) if _is_periodic(e) else {}) for e in members_list}
+            cat_count = {}
+            for sc in cat_scores.values():
+                for c in sc:
+                    cat_count[c] = cat_count.get(c, 0) + 1
+            # Every category used by anyone in the team (most common first) - none may be dropped
+            cats = sorted(cat_count, key=lambda c: -cat_count[c])
+            # Remarks sit right after Status (not at the far right) so their hover note opens
+            # over the category columns and is never cut off by the screen edge.
+            # Remarks are only meaningful for monthly (periodic) forms - daily/weekly teams don't get them
+            show_remarks = any(_is_periodic(e) for e in members_list)
+            remark_hdrs = ["Employee Remarks", "Manager Remarks"] if show_remarks else []
+            headers = ranking_headers[:6] + remark_hdrs + [f"{c} (score / wt)" for c in cats]
+            n_cols = len(headers)
+            remark_cols = (7, 8) if show_remarks else ()
+            first_cat_col = 7 + len(remark_hdrs)
+            wrap_left = Alignment(horizontal="left", vertical="center", wrap_text=True)
+            wrap_center = Alignment(horizontal="center", vertical="center", wrap_text=True)
+            good_fill = PatternFill(start_color="DCFCE7", end_color="DCFCE7", fill_type="solid")
+            mid_fill = PatternFill(start_color="FEF9C3", end_color="FEF9C3", fill_type="solid")
+            low_fill = PatternFill(start_color="FEE2E2", end_color="FEE2E2", fill_type="solid")
+
+            ws.row_dimensions[start_row].height = 24
+            ws.merge_cells(start_row=start_row, start_column=1, end_row=start_row, end_column=n_cols)
+            ttl = ws.cell(start_row, 1, f"All Employees Ranking - {team_name} ({period_word})   ({len(members_list)} members)"
+                          + ("   |   Category cells: green >= 90% of weight, yellow 70-89%, red < 70%" if cats else ""))
+            ttl.font = manager_section_font
+            ttl.alignment = left_align
+            for col_c in range(1, n_cols + 1):
+                ws.cell(start_row, col_c).fill = manager_section_fill
+
+            hdr_row = start_row + 1
+            ws.row_dimensions[hdr_row].height = 40 if cats else 26
+            for c_idx, h_text in enumerate(headers, 1):
+                cell = ws.cell(hdr_row, c_idx, h_text)
+                cell.fill = teal_header_fill
+                cell.font = header_font
+                cell.border = data_border
+                cell.alignment = wrap_center
+
+            row_idx = hdr_row + 1
+            rank = 0
+            for emp in sorted(members_list, key=ranking_sort_key):
+                has_score = emp.get("calc_avg_score", -1.0) >= 0
+                if has_score:
+                    rank += 1
+                if emp.get("cadence_type") in ("daily", "weekly"):
+                    status_txt, status_fill, status_font = ("Scored", None, None) if has_score else ("Not Filled", not_filled_fill, not_filled_font)
+                else:
+                    status_txt, status_fill, status_font = monthly_status(emp)
+                sc = cat_scores[id(emp)]
+                pct = {c: (v / w if w else 0) for c, (v, w) in sc.items()}
+                row_fill = zebra_fill if (row_idx % 2 == 1) else None
+                vals = [
+                    rank if has_score else "—",
+                    emp["name"],
+                    emp["code"],
+                    mgr_of.get(id(emp), "") or "Unassigned",
+                    f"{round(float(emp['calc_avg_score']), 2)}%" if has_score else "—",
+                    status_txt,
+                ]
+                if show_remarks:
+                    vals += ([_join_remarks(emp.get("emp_remarks")), _join_remarks(emp.get("mgr_remarks"))]
+                             if _is_periodic(emp) else ["—", "—"])
+                for c in cats:
+                    if c in sc:
+                        v, w = sc[c]
+                        vals.append(f"{_num(round(v, 2))} / {_num(round(w, 2))}")
+                    else:
+                        vals.append("—")
+                for c_idx, v in enumerate(vals, 1):
+                    c = ws.cell(row_idx, c_idx, v)
+                    c.border = data_border
+                    c.font = regular_font
+                    c.alignment = left_align if c_idx in (2, 4) else center_align
+                    if c_idx in remark_cols:
+                        # Remarks: one line in the cell (no row growth); full text in a hover note
+                        if v != "—":
+                            one_line = " | ".join(x.strip() for x in str(v).split("\n") if x.strip())
+                            c.value = one_line if len(one_line) <= 40 else one_line[:37].rstrip() + "..."
+                            if len(one_line) > 40 or "\n" in str(v):
+                                # Hover the cell (red corner) -> full remark in a note
+                                from openpyxl.comments import Comment
+                                note = Comment(str(v), "PeopleHub")
+                                # ~40 chars per line in a 260px note; size the box so nothing is clipped
+                                _lines = sum(max(1, -(-len(x) // 40)) for x in str(v).split("\n"))
+                                note.width, note.height = 260, min(30 + 17 * _lines, 600)
+                                c.comment = note
+                        c.alignment = Alignment(horizontal="left" if v != "—" else "center", vertical="center", wrap_text=False)
+                    if row_fill:
+                        c.fill = row_fill
+                for i, cname in enumerate(cats):
+                    if cname in pct:
+                        p_ = pct[cname]
+                        ws.cell(row_idx, first_cat_col + i).fill = good_fill if p_ >= 0.9 else (mid_fill if p_ >= 0.7 else low_fill)
+                if has_score:
+                    ws.cell(row_idx, 5).font = score_bold_font
+                    if rank <= 3:
+                        ws.cell(row_idx, 1).value = ["🥇 1", "🥈 2", "🥉 3"][rank - 1]
+                        ws.cell(row_idx, 1).font = rank_fonts[rank - 1]
+                if status_fill:
+                    ws.cell(row_idx, 6).fill = status_fill
+                    ws.cell(row_idx, 6).font = status_font
+                row_idx += 1
+            # Remember which columns hold the wide text so the width pass can wrap them
+            ws._rank_wrap_cols = list(remark_cols) + list(range(first_cat_col, n_cols + 1))
+            ws._rank_cat_cols = list(range(first_cat_col, n_cols + 1))
+            return row_idx
+
+        def weekly_columns(members_list):
+            """Sorted (start, end) weeks used by any member of this table, within the export period."""
+            weeks = set()
+            for m in members_list:
+                weeks.update((m.get("week_cells") or {}).keys())
+            if not weeks:
+                # Nobody has a weekly milestone in this period yet (e.g. weekly assigned later):
+                # still show the period's weeks (1-7, 8-14, ...) so the layout stays week-wise.
+                d = start_date
+                while d <= end_date:
+                    weeks.add((d, min(d + timedelta(days=6), end_date)))
+                    d += timedelta(days=7)
+            return sorted(weeks)
+
+        def write_weekly_table(ws, hdr_row, members_list):
+            """Week-wise table for weekly evaluations: one column per weekly milestone
+            (e.g. 'W 02 Nov - 08 Nov') instead of one column per date.
+            Returns (next_row, averages, present, absent, n_week_cols)."""
+            weeks = weekly_columns(members_list)
+            week_hdrs = [f"Week {i}" for i in range(1, len(weeks) + 1)]
+            w_headers = ["S.No", "Department", "Team", "Emp Code", "Name Of the Employee"] + week_hdrs + \
+                        ["Score", "Working Days", "Present Days", "Absent Days"]
+            ws.row_dimensions[hdr_row].height = 28
+            for c_idx, h_text in enumerate(w_headers, 1):
+                cell = ws.cell(hdr_row, c_idx, h_text)
+                cell.fill = teal_header_fill
+                cell.font = header_font
+                cell.border = data_border
+                cell.alignment = center_align
+
+            averages = []
+            total_present = 0.0
+            total_absent = 0.0
+            row_idx = hdr_row + 1
+            for s_idx, emp in enumerate(sorted(members_list, key=ranking_sort_key), 1):
+                ws.row_dimensions[row_idx].height = 20
+                row_fill = zebra_fill if (row_idx % 2 == 1) else None
+                base = [s_idx, emp["dept"], emp["team"], emp["code"], emp["name"]]
+                for c_idx, v in enumerate(base, 1):
+                    c = ws.cell(row_idx, c_idx, v)
+                    c.font = regular_font
+                    c.border = data_border
+                    c.alignment = left_align if c_idx in (2, 3, 5) else center_align
+                    if row_fill:
+                        c.fill = row_fill
+
+                cells = emp.get("week_cells") or {}
+                for w_i, wk in enumerate(weeks, 6):
+                    val = cells.get(wk, "")
+                    cell = ws.cell(row_idx, w_i)
+                    cell.border = data_border
+                    cell.alignment = center_align
+                    if isinstance(val, (int, float)):
+                        cell.value = float(val)
+                        cell.number_format = "0.00"
+                        cell.font = regular_font
+                        if row_fill:
+                            cell.fill = row_fill
+                    elif val == "Approval needed":
+                        cell.value, cell.fill, cell.font = val, approval_fill, approval_font
+                    elif val == "Not Filled":
+                        cell.value, cell.fill, cell.font = val, not_filled_fill, not_filled_font
+                    else:
+                        cell.value = "—"
+                        cell.font = regular_font
+                        if row_fill:
+                            cell.fill = row_fill
+
+                sc_col = 6 + len(weeks)
+                has_score = emp.get("calc_avg_score", -1.0) >= 0
+                score_val = round(float(emp["calc_avg_score"]), 2) if has_score else None
+                if has_score:
+                    averages.append(score_val)
+                tail = [f"{score_val}%" if has_score else "—", standard_working_days,
+                        round(emp["present_days"], 1), round(emp["absent_days"], 1)]
+                for off, v in enumerate(tail):
+                    c = ws.cell(row_idx, sc_col + off, v)
+                    c.border = data_border
+                    c.alignment = center_align
+                    c.font = score_bold_font if (off == 0 and has_score) else regular_font
+                    if row_fill:
+                        c.fill = row_fill
+
+                total_present += emp["present_days"]
+                total_absent += emp["absent_days"]
+                row_idx += 1
+
+            return row_idx, averages, total_present, total_absent, len(weeks)
+
+        def write_monthly_table(ws, hdr_row, members_list):
+            """Compact table for employees evaluated once per month: one score, no date columns.
+            Returns (next_row, averages, present, absent)."""
+            ws.row_dimensions[hdr_row].height = 28
+            for c_idx, h_text in enumerate(monthly_headers, 1):
+                cell = ws.cell(hdr_row, c_idx, h_text)
+                cell.fill = teal_header_fill
+                cell.font = header_font
+                cell.border = data_border
+                cell.alignment = center_align
+
+            averages = []
+            total_present = 0.0
+            total_absent = 0.0
+            row_idx = hdr_row + 1
+            for s_idx, emp in enumerate(sorted(members_list, key=ranking_sort_key), 1):
+                ws.row_dimensions[row_idx].height = 20
+                row_fill = zebra_fill if (row_idx % 2 == 1) else None
+                score_ok = emp.get("calc_avg_score", -1.0) >= 0
+                score_val = round(float(emp["calc_avg_score"]), 2) if score_ok else None
+                if score_ok:
+                    averages.append(score_val)
+                status_txt, status_fill, status_font = monthly_status(emp)
+
+                row_vals = [s_idx, emp["dept"], emp["team"], emp["code"], emp["name"],
+                            f"{score_val}%" if score_ok else "—", status_txt,
+                            standard_working_days, round(emp["present_days"], 1), round(emp["absent_days"], 1)]
+                for c_idx, v in enumerate(row_vals, 1):
+                    c = ws.cell(row_idx, c_idx, v)
+                    c.border = data_border
+                    c.font = regular_font
+                    c.alignment = left_align if c_idx in (2, 3, 5) else center_align
+                    if row_fill:
+                        c.fill = row_fill
+                if score_ok:
+                    ws.cell(row_idx, 6).font = score_bold_font
+                if status_fill:
+                    ws.cell(row_idx, 7).fill = status_fill
+                    ws.cell(row_idx, 7).font = status_font
+
+                total_present += emp["present_days"]
+                total_absent += emp["absent_days"]
+                row_idx += 1
+
+            return row_idx, averages, total_present, total_absent
 
         def write_member_table(ws, hdr_row, members_list):
             """Writes header + member rows. Returns (next_row, averages, present, absent)."""
@@ -2369,8 +2798,8 @@ def export_rankings_matrix():
                 avg_cell.alignment = center_align
                 if row_fill:
                     avg_cell.fill = row_fill
-                if numeric_scores:
-                    emp_avg = round(sum(numeric_scores) / emp_effective_working_days(emp), 2)
+                if emp.get("calc_avg_score", -1.0) >= 0:
+                    emp_avg = round(float(emp["calc_avg_score"]), 2)
                     avg_cell.value = f"{emp_avg}%"
                     avg_cell.font = score_bold_font
                     averages.append(emp_avg)
@@ -2399,6 +2828,13 @@ def export_rankings_matrix():
                 mgr_nm = (m.get("reporting_manager") or "").strip() or "Unassigned"
                 sheets_by_team.setdefault(team_nm, {}).setdefault(mgr_nm, []).append(m)
 
+        def _num(v):
+            try:
+                f = float(v)
+                return int(f) if f.is_integer() else round(f, 2)
+            except (TypeError, ValueError):
+                return v if v not in (None, "") else "—"
+
         for t_name, managers in sheets_by_team.items():
             base_title = t_name.replace(":", "_").replace("/", "_").replace("\\", "_").replace("[", "(").replace("]", ")").replace("*", "").replace("?", "")[:31]
             clean_title = base_title
@@ -2423,12 +2859,17 @@ def export_rankings_matrix():
             cur_row = write_top_card(ws, 4, f"Overall Top Performers - {t_name}", all_team_members)
             cur_row += 1
 
+            # Full team ranking for the period: every employee with their score, best first
+            cur_row = write_team_ranking(ws, cur_row, t_name, all_team_members, managers)
+            cur_row += 2
+
             # Managers ordered by name, "Unassigned" last
             mgr_order = sorted(managers.keys(), key=lambda n: (n == "Unassigned", n.lower()))
             team_averages = []
             team_present = 0.0
             team_absent = 0.0
-            first_table = None  # (hdr_row, last_row) for the auto-filter
+            first_table = None  # (hdr_row, last_row, n_cols) for the auto-filter
+            last_layout = {}    # layout of the last table written (for aligning total rows)
 
             for mgr_nm in mgr_order:
                 mgr_members = managers[mgr_nm]
@@ -2445,19 +2886,52 @@ def export_rankings_matrix():
 
                 cur_row = write_top_card(ws, cur_row, f"Top Performers - {mgr_nm}", mgr_members)
 
-                hdr_row = cur_row
-                next_row, mgr_avgs, mgr_present, mgr_absent = write_member_table(ws, hdr_row, mgr_members)
-                if first_table is None:
-                    first_table = (hdr_row, max(next_row - 1, hdr_row + 1))
+                # One table per evaluation frequency, as assigned by the manager:
+                #   daily   -> date-wise table (one column per date)
+                #   weekly  -> week-wise table (one column per weekly milestone)
+                #   monthly -> compact table (single Monthly Score)
+                # Weekly people without any weekly milestone in the period fall back to the date table.
+                # Assigned weekly -> always the week-wise table, even with no week filled/assigned in this period
+                daily_members = [m for m in mgr_members if m.get("cadence_type") == "daily"]
+                weekly_members = [m for m in mgr_members if m.get("cadence_type") == "weekly"]
+                monthly_members = [m for m in mgr_members if m.get("cadence_type") not in ("daily", "weekly")]
 
-                write_total_row(ws, next_row, f"MANAGER TOTAL ({mgr_nm})", len(mgr_members), mgr_avgs, mgr_present, mgr_absent)
+                mgr_avgs, mgr_present, mgr_absent = [], 0.0, 0.0
+                for kind, group in (("daily", daily_members), ("weekly", weekly_members), ("monthly", monthly_members)):
+                    if not group:
+                        continue
+                    hdr_row = cur_row
+                    if kind == "weekly":
+                        next_row, g_avgs, g_present, g_absent, n_weeks = write_weekly_table(ws, hdr_row, group)
+                        layout = {"n_week_cols": n_weeks}
+                        n_cols = 5 + n_weeks + 4
+                    elif kind == "monthly":
+                        next_row, g_avgs, g_present, g_absent = write_monthly_table(ws, hdr_row, group)
+                        layout = {"compact": True}
+                        n_cols = len(monthly_headers)
+                    else:
+                        next_row, g_avgs, g_present, g_absent = write_member_table(ws, hdr_row, group)
+                        layout = {}
+                        n_cols = len(headers)
+                    if first_table is None:
+                        first_table = (hdr_row, max(next_row - 1, hdr_row + 1), n_cols)
+                    mgr_avgs.extend(g_avgs)
+                    mgr_present += g_present
+                    mgr_absent += g_absent
+                    last_layout = layout
+                    cur_row = next_row + 1  # spacer between tables of different frequencies
+                next_row = cur_row - 1
+
+                # Total row lines up with the last table written above it
+                write_total_row(ws, next_row, f"MANAGER TOTAL ({mgr_nm})", len(mgr_members), mgr_avgs, mgr_present, mgr_absent, **last_layout)
                 team_averages.extend(mgr_avgs)
                 team_present += mgr_present
                 team_absent += mgr_absent
                 cur_row = next_row + 3  # two blank rows between manager blocks
 
             # Team total at the bottom
-            write_total_row(ws, cur_row, f"TEAM TOTAL — {t_name}", len(all_team_members), team_averages, team_present, team_absent)
+            # Team total lines up with the last table on the sheet
+            write_total_row(ws, cur_row, f"TEAM TOTAL — {t_name}", len(all_team_members), team_averages, team_present, team_absent, **last_layout)
 
             # Column widths
             for col in ws.columns:
@@ -2467,14 +2941,25 @@ def export_rankings_matrix():
                     max_len = max(max_len, len(str(cell.value or "")))
                 ws.column_dimensions[col_letter].width = max(max_len + 3, 12)
             ws.column_dimensions["A"].width = 7
-            ws.column_dimensions["D"].width = 12
+            # Reporting Manager column: fit the longest name (autofit may be skewed by merged titles)
+            mgr_len = max((len(str(c.value)) for c in ws["D"] if isinstance(c.value, str) and len(c.value) <= 40), default=0)
+            ws.column_dimensions["D"].width = max(mgr_len + 4, 22)
             ws.column_dimensions["E"].width = 24
+            # Ranking table text columns wrap instead of stretching the sheet
+            _cat_cols = set(getattr(ws, "_rank_cat_cols", []))
+            for _ci in getattr(ws, "_rank_wrap_cols", []):
+                _l = get_column_letter(_ci)
+                if _ci in _cat_cols:
+                    ws.column_dimensions[_l].width = min(max(ws.column_dimensions[_l].width or 12, 14), 18)
+                else:
+                    ws.column_dimensions[_l].width = 42  # remark preview (40 chars) fits fully
 
             # Freeze the employee columns only (rows vary per manager block)
             ws.freeze_panes = "F1"
             # Excel allows one auto-filter per sheet: apply it to the first manager table
             if first_table:
-                ws.auto_filter.ref = f"A{first_table[0]}:{get_column_letter(len(headers))}{first_table[1]}"
+                ws.auto_filter.ref = f"A{first_table[0]}:{get_column_letter(first_table[2])}{first_table[1]}"
+
 
         # openpyxl cannot save a workbook with no sheets (e.g. no team matched the filters)
         if not wb.sheetnames:
@@ -4555,6 +5040,24 @@ def assign_kpi_metrics():
                     service_manager = sm_emp.name
 
         employees = data.get("employees", [])
+
+        def _own_manager(db_emp):
+            """Reporting manager for one employee. "All Managers" sends every manager joined with
+            commas - then use the employee's OWN manager from the directory (and keep within the
+            varchar(255)/varchar(100) columns)."""
+            rm, rm_id = reporting_manager, reporting_manager_id
+            dir_rm = (getattr(db_emp, "reporting_manager", None) or "").strip() if db_emp else ""
+            dir_rm_id = str(getattr(db_emp, "reporting_manager_id", None) or "").strip() if db_emp else ""
+            if dir_rm_id and not dir_rm:
+                _m = Employee.query.filter(Employee.employee_id == dir_rm_id).first()
+                dir_rm = (_m.name or "").strip() if _m and _m.name else ""
+            # The employee's own manager from the directory always wins (HR assigning for others
+            # must not save "HR Admin"); the submitted manager is only used when the directory has none.
+            if dir_rm or dir_rm_id:
+                rm, rm_id = dir_rm or rm, dir_rm_id or rm_id
+            elif "," in str(reporting_manager_id or "") or "," in str(reporting_manager or ""):
+                rm, rm_id = "", ""
+            return (rm or "")[:255], (rm_id or "")[:100]
         
         # Accept categories (hierarchical tree) or metrics_data or fallback list
         categories_data = _sanitize_template_categories(
@@ -4697,6 +5200,12 @@ def assign_kpi_metrics():
 
                 emp_name = emp.get("name") or emp.get("employee_name") or (f"{db_emp.first_name or ''} {db_emp.last_name or ''}".strip() if db_emp else f"Employee {emp_id}")
 
+                # "All Managers" sends every manager joined with commas: give each employee their OWN
+                # reporting manager (from the directory) instead of the whole list (which also overflowed
+                # the varchar(255) / varchar(100) columns).
+                emp_rm, emp_rm_id = _own_manager(db_emp)
+                emp_name = str(emp_name)[:255]
+
                 if emp_id not in existing_cycle.get("employeeIds", []):
                     existing_cycle.setdefault("employeeIds", []).append(emp_id)
 
@@ -4723,9 +5232,9 @@ def assign_kpi_metrics():
                     existing_resp["workingDays"] = stats["working_days"]
                     existing_resp["leaveDays"] = stats["leave_days"]
                     existing_resp["holidayDays"] = stats["holiday_days"]
-                    existing_resp["reportingManager"] = reporting_manager if reporting_manager else existing_resp.get("reportingManager")
+                    existing_resp["reportingManager"] = emp_rm if emp_rm else existing_resp.get("reportingManager")
                     existing_resp["reporting_manager"] = existing_resp["reportingManager"]
-                    existing_resp["reporting_manager_id"] = reporting_manager_id if reporting_manager_id else existing_resp.get("reporting_manager_id")
+                    existing_resp["reporting_manager_id"] = emp_rm_id if emp_rm_id else existing_resp.get("reporting_manager_id")
                     existing_resp["serviceManager"] = service_manager if service_manager else existing_resp.get("serviceManager")
                     existing_resp["service_manager"] = existing_resp["serviceManager"]
                     existing_resp["service_manager_id"] = service_manager_id if service_manager_id else existing_resp.get("service_manager_id")
@@ -4783,9 +5292,9 @@ def assign_kpi_metrics():
                         "managerRemarks": "",
                         "serviceManagerScore": None,
                         "serviceManagerRemarks": "",
-                        "reportingManager": reporting_manager,
-                        "reporting_manager": reporting_manager,
-                        "reporting_manager_id": str(reporting_manager_id),
+                        "reportingManager": emp_rm,
+                        "reporting_manager": emp_rm,
+                        "reporting_manager_id": str(emp_rm_id),
                         "serviceManager": service_manager,
                         "service_manager": service_manager,
                         "service_manager_id": str(service_manager_id),
@@ -4827,6 +5336,8 @@ def assign_kpi_metrics():
                 continue
 
             emp_name = emp.get("name") or emp.get("employee_name") or (f"{db_emp.first_name or ''} {db_emp.last_name or ''}".strip() if db_emp else f"Employee {emp_id}")
+            emp_name = str(emp_name)[:255]
+            emp_rm, emp_rm_id = _own_manager(db_emp)
 
             period_label = data.get("periodName") or data.get("period_name") or data.get("period") or ""
             desc_text = f"Performance evaluation for {team_name}" + (f" ({period_label})" if period_label else "")
@@ -4913,18 +5424,18 @@ def assign_kpi_metrics():
                         updated_metrics_data["quarterly_records"] = merged_q
 
                 # Update existing row with latest assigned metrics JSON, form title, and team
-                record.form = form_name
-                record.performance_metrics = form_name
+                record.form = form_name[:255]
+                record.performance_metrics = form_name[:255]
                 record.description = desc_text
-                record.team_id = str(team_id) if team_id else record.team_id
-                record.team_name = team_name if team_name else record.team_name
+                record.team_id = str(team_id)[:100] if team_id else record.team_id
+                record.team_name = team_name[:255] if team_name else record.team_name
                 record.metrics_data = updated_metrics_data
                 record.target_score = "100"
                 record.weightage = "100"
-                record.reporting_manager = reporting_manager if reporting_manager else record.reporting_manager
-                record.reporting_manager_id = reporting_manager_id if reporting_manager_id else record.reporting_manager_id
-                record.manager_id = reporting_manager_id if reporting_manager_id else record.manager_id
-                record.service_manager = service_manager if service_manager else record.service_manager
+                record.reporting_manager = emp_rm if emp_rm else record.reporting_manager
+                record.reporting_manager_id = emp_rm_id if emp_rm_id else record.reporting_manager_id
+                record.manager_id = emp_rm_id if emp_rm_id else record.manager_id
+                record.service_manager = service_manager[:255] if service_manager else record.service_manager
                 record.service_manager_id = service_manager_id if service_manager_id else record.service_manager_id
                 record.frequency = frequency
                 record.from_date = from_date
@@ -4936,11 +5447,11 @@ def assign_kpi_metrics():
                 record.updated_at = now
             else:
                 record = KpiEvaluation(
-                    form=form_name,
-                    team_id=str(team_id),
-                    team_name=team_name,
+                    form=form_name[:255],
+                    team_id=str(team_id)[:100],
+                    team_name=(team_name or "")[:255],
                     metrics_data=final_metrics_data,
-                    performance_metrics=form_name,
+                    performance_metrics=form_name[:255],
                     description=desc_text,
                     target_score="100",
                     weightage="100",
@@ -4956,10 +5467,10 @@ def assign_kpi_metrics():
                     remark="",
                     employee_id=emp_id,
                     employee_name=emp_name,
-                    reporting_manager=reporting_manager,
-                    reporting_manager_id=reporting_manager_id,
-                    manager_id=reporting_manager_id,
-                    service_manager=service_manager,
+                    reporting_manager=emp_rm,
+                    reporting_manager_id=emp_rm_id,
+                    manager_id=emp_rm_id,
+                    service_manager=(service_manager or "")[:255],
                     service_manager_id=service_manager_id,
                     frequency=frequency,
                     from_date=from_date,

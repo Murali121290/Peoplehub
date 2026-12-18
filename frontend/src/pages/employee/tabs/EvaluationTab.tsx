@@ -441,6 +441,9 @@ export const getInsufficientStatus = (
   };
 };
 
+// Team Submissions Overview: show the "Download Report" button (currently hidden)
+const SHOW_SUBMISSIONS_DOWNLOAD = false;
+
 const ExpandableRemarkInput: React.FC<{
   id?: string;
   value: string;
@@ -1458,6 +1461,13 @@ export const EvaluationTab: React.FC = () => {
   const [expandedSubmissionGroups, setExpandedSubmissionGroups] = useState<Record<string, boolean>>({});
   const [expandedSubmissionDesigs, setExpandedSubmissionDesigs] = useState<Record<string, boolean>>({});
   const [submissionSearchQuery, setSubmissionSearchQuery] = useState<string>('');
+  // 'all' or 'YYYY-MM'. Defaults to the previous month (Dec -> Nov, Jan -> Dec of last year),
+  // since that is the month managers are usually reviewing.
+  const [submissionMonthFilter, setSubmissionMonthFilter] = useState<string>(() => {
+    const now = new Date();
+    const prev = new Date(now.getFullYear(), now.getMonth() - 1, 1);
+    return `${prev.getFullYear()}-${String(prev.getMonth() + 1).padStart(2, '0')}`;
+  });
 
   // Department & Team Hierarchy Dropdown/Collapse States (Default: collapsed/hidden)
   const [expandedTeams, setExpandedTeams] = useState<Record<string, boolean>>({});
@@ -9367,9 +9377,151 @@ export const EvaluationTab: React.FC = () => {
     };
   }, [allDeduplicatedManagerResponses]);
 
-  // Filtered submissions list based on active status filter & search query
+  // Month span ('YYYY-MM' start/end) an evaluation covers. Defined here (not via
+  // getEvaluationDateRange) because that helper is declared later in the component.
+  const SUBMISSION_MONTH_NAMES = ['January', 'February', 'March', 'April', 'May', 'June', 'July', 'August', 'September', 'October', 'November', 'December'];
+  const getSubmissionMonthSpan = (r: EvaluationResponse): { start: string; end: string } | null => {
+    const toYm = (v: any) => {
+      const str = v ? String(v).trim() : '';
+      return /^\d{4}-\d{2}/.test(str) ? str.slice(0, 7) : '';
+    };
+    const anyR = r as any;
+    const start = toYm(anyR.startDate || anyR.start_date || anyR.fromDate || anyR.from_date);
+    const end = toYm(anyR.endDate || anyR.end_date || anyR.toDate || anyR.to_date) || start;
+    if (start) return { start, end: end >= start ? end : start };
+    // Fallback: period names like "October 2026"
+    const m = String(r.periodName || '').match(/(January|February|March|April|May|June|July|August|September|October|November|December)\s+(20\d{2})/i);
+    if (m) {
+      const idx = SUBMISSION_MONTH_NAMES.findIndex(n => n.toLowerCase() === m[1].toLowerCase());
+      const ym = `${m[2]}-${String(idx + 1).padStart(2, '0')}`;
+      return { start: ym, end: ym };
+    }
+    return null;
+  };
+
+  // For a multi-month evaluation (yearly / quarterly) and a selected month, return that
+  // month's own milestone figures instead of the overall year score. Uses monthly records
+  // first, then daily or weekly records rolled up for the month. null = show the normal row.
+  type SubmissionMonthSlice = { selfScore: number | null; mgrScore: number | null; status: 'approved' | 'submitted' | 'pending' };
+  const getSubmissionMonthSlice = (r: EvaluationResponse): SubmissionMonthSlice | null => {
+    if (submissionMonthFilter === 'all') return null;
+    const span = getSubmissionMonthSpan(r);
+    if (!span || span.start === span.end) return null; // single-month forms already show their own month
+    const anyR = r as any;
+    const [selY, selM] = submissionMonthFilter.split('-').map(Number);
+    const num = (v: any) => (v != null && !isNaN(Number(v)) && Number(v) > 0 ? Number(v) : null);
+    const statusOf = (st: any): SubmissionMonthSlice['status'] => {
+      const v = String(st || '').toLowerCase();
+      if (v === 'manager_approved' || v === 'approved') return 'approved';
+      if (v.includes('submit') || v === 'manager_review') return 'submitted';
+      return 'pending';
+    };
+
+    // 1. Monthly milestone record for the selected month
+    const monthRec = (anyR.monthly_records || []).find((m: any) =>
+      (Number(m.calendarYear) === selY && Number(m.calendarMonth) === selM) ||
+      String(m.startDate || '').slice(0, 7) === submissionMonthFilter
+    );
+    const monthStatus = monthRec ? statusOf(monthRec.status) : 'pending';
+    if (monthRec && monthStatus !== 'pending') {
+      return { selfScore: num(monthRec.employeeScore ?? monthRec.earnedScore), mgrScore: num(monthRec.managerScore), status: monthStatus };
+    }
+
+    // 2. Daily / weekly milestones inside the selected month
+    const subRecs: any[] = [
+      ...(anyR.daily_records || []).filter((d: any) => String(d.date || '').slice(0, 7) === submissionMonthFilter),
+      ...(anyR.weekly_records || []).filter((w: any) =>
+        String(w.startDate || '').slice(0, 7) <= submissionMonthFilter && submissionMonthFilter <= String(w.endDate || w.startDate || '').slice(0, 7))
+    ];
+    if (subRecs.length > 0) {
+      const avg = (vals: (number | null)[]) => {
+        const v = vals.filter((x): x is number => x != null);
+        return v.length ? v.reduce((a, b) => a + b, 0) / v.length : null;
+      };
+      const approved = subRecs.filter(x => statusOf(x.status) === 'approved');
+      const submitted = subRecs.filter(x => statusOf(x.status) === 'submitted');
+      if (approved.length || submitted.length) {
+        return {
+          selfScore: avg([...approved, ...submitted].map(x => num(x.employeeScore ?? x.earnedScore))),
+          mgrScore: avg(approved.map(x => num(x.managerScore))),
+          status: submitted.length ? 'submitted' : 'approved'
+        };
+      }
+    }
+
+    // Nothing filled for this month yet
+    return { selfScore: null, mgrScore: null, status: 'pending' };
+  };
+
+  // Score used for averages: the selected month's score when a month is picked,
+  // otherwise the overall score (manager score first, then self score).
+  const getSubmissionRowScore = (r: EvaluationResponse): number | null => {
+    const slice = getSubmissionMonthSlice(r);
+    const raw = slice
+      ? (slice.mgrScore ?? slice.selfScore)
+      : (r.managerScore != null ? Number(r.managerScore) : (r.employeeOverallScore != null ? Number(r.employeeOverallScore) : null));
+    return raw != null && !isNaN(Number(raw)) && Number(raw) > 0 ? Number(raw) : null;
+  };
+
+  // "November 2026" for the selected month ('' when All months)
+  const selectedSubmissionMonthLabel = submissionMonthFilter === 'all'
+    ? ''
+    : `${SUBMISSION_MONTH_NAMES[Number(submissionMonthFilter.split('-')[1]) - 1] || ''} ${submissionMonthFilter.split('-')[0]}`;
+
+  // Score pill colours follow the rating tiers (91+ / 81+ / 66+ / 51+ / below)
+  const getScoreTierPillClass = (score: number) =>
+    score >= 91 ? 'bg-emerald-50 text-emerald-800 border-emerald-200'
+      : score >= 81 ? 'bg-teal-50 text-teal-800 border-teal-200'
+        : score >= 66 ? 'bg-sky-50 text-sky-800 border-sky-200'
+          : score >= 51 ? 'bg-amber-50 text-amber-800 border-amber-200'
+            : 'bg-rose-50 text-rose-800 border-rose-200';
+
+  const renderMonthStatusBadge = (slice: SubmissionMonthSlice) => (
+    <span
+      title={`Status of the ${SUBMISSION_MONTH_NAMES[Number(submissionMonthFilter.split('-')[1]) - 1] || 'selected'} milestone`}
+      className={`inline-flex items-center gap-1 px-2 py-0.5 rounded-full text-[10px] font-semibold border ${slice.status === 'approved'
+        ? 'bg-emerald-50 text-emerald-700 border-emerald-200'
+        : slice.status === 'submitted'
+          ? 'bg-amber-50 text-amber-700 border-amber-200'
+          : 'bg-slate-50 text-slate-500 border-slate-200'}`}
+    >
+      {slice.status === 'approved' ? 'Month Approved' : slice.status === 'submitted' ? 'Month Submitted' : 'Month Not Filled'}
+    </span>
+  );
+
+  // Month dropdown options: every month covered by an evaluation, newest first
+  const submissionMonthOptions = useMemo(() => {
+    const months = new Set<string>();
+    allDeduplicatedManagerResponses.forEach(r => {
+      const span = getSubmissionMonthSpan(r);
+      if (!span) return;
+      let [y, mo] = span.start.split('-').map(Number);
+      for (let guard = 0; guard < 24; guard++) {
+        const ym = `${y}-${String(mo).padStart(2, '0')}`;
+        months.add(ym);
+        if (ym >= span.end) break;
+        mo += 1;
+        if (mo > 12) { mo = 1; y += 1; }
+      }
+    });
+    // Keep the selected month (e.g. the previous-month default) selectable even with no data yet
+    if (submissionMonthFilter !== 'all') months.add(submissionMonthFilter);
+    return Array.from(months).sort().reverse().map(ym => {
+      const [y, mo] = ym.split('-').map(Number);
+      return { value: ym, label: `${SUBMISSION_MONTH_NAMES[mo - 1]} ${y}` };
+    });
+  }, [allDeduplicatedManagerResponses, submissionMonthFilter]);
+
+  // Filtered submissions list based on active status filter, month & search query
   const filteredSubmissionsList = useMemo(() => {
     let list = allDeduplicatedManagerResponses;
+
+    if (submissionMonthFilter !== 'all') {
+      list = list.filter(r => {
+        const span = getSubmissionMonthSpan(r);
+        return Boolean(span && span.start <= submissionMonthFilter && submissionMonthFilter <= span.end);
+      });
+    }
 
     if (submissionStatusFilter !== 'all') {
       if (submissionStatusFilter === 'completed') {
@@ -9406,7 +9558,7 @@ export const EvaluationTab: React.FC = () => {
     }
 
     return list;
-  }, [allDeduplicatedManagerResponses, submissionStatusFilter, submissionSearchQuery, dbEmployees]);
+  }, [allDeduplicatedManagerResponses, submissionStatusFilter, submissionSearchQuery, submissionMonthFilter, dbEmployees]);
 
   // Grouped Submissions Data for Accordion Rows (Group by Team or Department)
   const submissionGroupedData = useMemo(() => {
@@ -9422,7 +9574,14 @@ export const EvaluationTab: React.FC = () => {
     }>();
 
     // Populate all available responses in this manager/oversight scope
-    allDeduplicatedManagerResponses.forEach(r => {
+    // (limited to the selected month so the group header counts match the rows shown)
+    const monthScopedResponses = submissionMonthFilter === 'all'
+      ? allDeduplicatedManagerResponses
+      : allDeduplicatedManagerResponses.filter(r => {
+          const span = getSubmissionMonthSpan(r);
+          return Boolean(span && span.start <= submissionMonthFilter && submissionMonthFilter <= span.end);
+        });
+    monthScopedResponses.forEach(r => {
       const info = getEmployeeDisplayInfo(r);
       const groupKey = submissionGroupBy === 'manager'
         ? getResponseReportingManager(r)
@@ -9486,8 +9645,8 @@ export const EvaluationTab: React.FC = () => {
         const personIdentifier = String(info.employeeCode || r.employeeId || r.employeeName || '');
         if (personIdentifier) filteredPeopleSet.add(personIdentifier);
 
-        const score = r.managerScore != null ? Number(r.managerScore) : (r.employeeOverallScore != null ? Number(r.employeeOverallScore) : null);
-        if (score != null && !isNaN(score) && score > 0) {
+        const score = getSubmissionRowScore(r);
+        if (score != null) {
           filteredScoreSum += score;
           filteredScoreCount++;
         }
@@ -9539,7 +9698,7 @@ export const EvaluationTab: React.FC = () => {
     return result
       .filter(g => submissionStatusFilter === 'all' ? true : g.items.length > 0)
       .sort((a, b) => a.groupName.localeCompare(b.groupName));
-  }, [allDeduplicatedManagerResponses, filteredSubmissionsList, submissionGroupBy, submissionStatusFilter, dbEmployees]);
+  }, [allDeduplicatedManagerResponses, filteredSubmissionsList, submissionGroupBy, submissionStatusFilter, submissionMonthFilter, dbEmployees]);
 
   const myEvaluationsCount = useMemo(() => {
     return allUserResponses.length;
@@ -11663,8 +11822,13 @@ export const EvaluationTab: React.FC = () => {
     return [...weekCols, monthSummaryCol];
   }, [activeScopedResponsesForCards, topPerformersYear, topPerformersMonth, reportFilterDept, reportFilterTeam, mgrSearchQuery]);
 
+// Teams in this user's scope, as a stable string so the effect below only re-fetches
+// when the team list really changes (availableFilterTeams is a new array on every data reload).
+const scopedRankingTeamsKey = (availableFilterTeams || []).filter(Boolean).join('||');
+
 useEffect(() => {
   let cancelled = false;
+  const scopedRankingTeams = scopedRankingTeamsKey ? scopedRankingTeamsKey.split('||') : [];
 
   const loadMonthlyExcelRankings = async () => {
     try {
@@ -11684,6 +11848,8 @@ useEffect(() => {
             manager: "all",
             format: "json"
           });
+          // Limit to the teams this user can see (same scope as the Excel download)
+          scopedRankingTeams.forEach(tName => params.append("teams", tName));
 
           const response = await fetch(
             `${API_URL}/api/performance/evaluation/rankings-export?${params}`,
@@ -11730,7 +11896,7 @@ useEffect(() => {
   return () => {
     cancelled = true;
   };
-}, [topPerformersFiscalYear]);
+}, [topPerformersFiscalYear, scopedRankingTeamsKey]);
 
 
   // Top Performers — Monthly multi-column data (All 12 Months of the Financial Year: Apr - Mar)
@@ -12142,6 +12308,13 @@ const topPerformersMonthlyColumns = useMemo(() => {
         team: rankingsExportTeam,
         manager: rankingsExportManager,
       });
+      // "All Teams" = all teams this user can see (the teams listed in the dropdown),
+      // not every team in the company. Sent as repeated ?teams= params.
+      if (rankingsExportTeam === 'all' && Array.isArray(availableFilterTeams) && availableFilterTeams.length > 0) {
+        availableFilterTeams.forEach((tName: string) => {
+          if (tName) queryParams.append('teams', tName);
+        });
+      }
 
       const res = await fetch(`${API_URL}/api/performance/evaluation/rankings-export?${queryParams.toString()}`, {
         headers: token ? { Authorization: `Bearer ${token}` } : {}
@@ -12985,7 +13158,15 @@ const topPerformersMonthlyColumns = useMemo(() => {
         return lockInfo.isEditable || lockInfo.isSubmitted;
       }) || curYearlyRecords.find(m => m.monthIndex === curFiscalMonth) || curYearlyRecords[0];
 
-      const targetFMonth = submittedMonth ? submittedMonth.monthIndex : (firstActionableMonth ? firstActionableMonth.monthIndex : curFiscalMonth);
+      // If a month is selected in the submissions list, open the report on that month's milestone
+      const filterMonthRec = submissionMonthFilter !== 'all'
+        ? curYearlyRecords.find(m =>
+          `${(m as any).calendarYear}-${String((m as any).calendarMonth).padStart(2, '0')}` === submissionMonthFilter ||
+          String((m as any).startDate || '').slice(0, 7) === submissionMonthFilter)
+        : undefined;
+      const targetFMonth = filterMonthRec
+        ? filterMonthRec.monthIndex
+        : (submittedMonth ? submittedMonth.monthIndex : (firstActionableMonth ? firstActionableMonth.monthIndex : curFiscalMonth));
       setActiveMgrYearlyFiscalMonth(targetFMonth);
 
       const initialWaived: Record<string, boolean> = {};
@@ -20887,6 +21068,17 @@ const topPerformersMonthlyColumns = useMemo(() => {
 
                   {/* Right: Search & Submissions count badge */}
                   <div className="flex items-center gap-3">
+                    <select
+                      value={submissionMonthFilter}
+                      onChange={(e) => setSubmissionMonthFilter(e.target.value)}
+                      title="Show only evaluations covering this month"
+                      className="py-1.5 px-2.5 text-xs rounded-xl border border-slate-200 bg-slate-50/50 hover:bg-white focus:bg-white focus:border-teal-600 outline-none transition cursor-pointer"
+                    >
+                      <option value="all">All months</option>
+                      {submissionMonthOptions.map(o => (
+                        <option key={o.value} value={o.value}>{o.label}</option>
+                      ))}
+                    </select>
                     <div className="relative">
                       <MagnifyingGlassIcon className="w-4 h-4 text-slate-400 absolute left-3 top-1/2 -translate-y-1/2" />
                       <input
@@ -20910,15 +21102,19 @@ const topPerformersMonthlyColumns = useMemo(() => {
                       <span className="font-bold text-slate-700">{filteredSubmissionsList.length}</span> of{' '}
                       <span className="font-bold text-slate-700">{allDeduplicatedManagerResponses.length}</span> submissions
                     </div>
-                    <button
-                      type="button"
-                      onClick={() => setIsProductivityExportModalOpen(true)}
-                      className="flex items-center gap-2 px-3.5 py-2 bg-white hover:bg-slate-50 text-slate-700 hover:text-emerald-700 border border-slate-200 hover:border-emerald-300 rounded-xl text-xs font-semibold shadow-2xs transition cursor-pointer"
-                      title="Download monthly productivity excel report team-wise"
-                    >
-                      <ArrowDownTrayIcon className="w-4 h-4 text-emerald-600 stroke-[2.2]" />
-                      <span>Download Report</span>
-                    </button>
+                    {/* Download Report (monthly productivity export) is hidden from this view.
+                        Change SHOW_SUBMISSIONS_DOWNLOAD to true to bring it back. */}
+                    {SHOW_SUBMISSIONS_DOWNLOAD && (
+                      <button
+                        type="button"
+                        onClick={() => setIsProductivityExportModalOpen(true)}
+                        className="flex items-center gap-2 px-3.5 py-2 bg-white hover:bg-slate-50 text-slate-700 hover:text-emerald-700 border border-slate-200 hover:border-emerald-300 rounded-xl text-xs font-semibold shadow-2xs transition cursor-pointer"
+                        title="Download monthly productivity excel report team-wise"
+                      >
+                        <ArrowDownTrayIcon className="w-4 h-4 text-emerald-600 stroke-[2.2]" />
+                        <span>Download Report</span>
+                      </button>
+                    )}
                   </div>
                 </div>
 
@@ -21033,7 +21229,7 @@ const topPerformersMonthlyColumns = useMemo(() => {
                                           <tr className="bg-slate-50/50 border-b border-slate-200/60 text-[10px] font-bold text-slate-500 uppercase tracking-wider">
                                             <th className="px-4 py-2.5">Employee</th>
                                             <th className="px-4 py-2.5">Form / Period</th>
-                                            <th className="px-3 py-2.5 text-center">Frequency</th>
+                                            {submissionMonthFilter === 'all' && <th className="px-3 py-2.5 text-center">Frequency</th>}
                                             <th className="px-3 py-2.5 text-center">Self Score</th>
                                             <th className="px-3 py-2.5 text-center">Manager Score</th>
                                             <th className="px-4 py-2.5 text-center">Status</th>
@@ -21041,8 +21237,23 @@ const topPerformersMonthlyColumns = useMemo(() => {
                                           </tr>
                                         </thead>
                                         <tbody className="divide-y divide-slate-100">
-                                          {group.items.map(r => {
+                                          {(() => {
+                                            // Ranked list: highest score first (the selected month's score when a month is picked),
+                                            // people without a score at the bottom, then by name.
+                                            const nameOf = (x: EvaluationResponse) => getEmployeeDisplayInfo(x).employeeName || '';
+                                            const sortedItems = [...group.items].sort((a, b) => {
+                                              const sa = getSubmissionRowScore(a);
+                                              const sb = getSubmissionRowScore(b);
+                                              if (sa == null && sb == null) return nameOf(a).localeCompare(nameOf(b));
+                                              if (sa == null) return 1;
+                                              if (sb == null) return -1;
+                                              return sb - sa || nameOf(a).localeCompare(nameOf(b));
+                                            });
+                                            return (
+                                              <React.Fragment>
+                                                  {sortedItems.map(r => {
                                             const info = getEmployeeDisplayInfo(r);
+                                            const monthSlice = getSubmissionMonthSlice(r);
                                             const isCalibrated = r.managerScore != null || r.status === 'approved' || r.status === 'sm_final_approval';
 
                                             return (
@@ -21082,7 +21293,12 @@ const topPerformersMonthlyColumns = useMemo(() => {
                                                         nativeTitle={nativeTooltip}
                                                       >
                                                         <div className="font-semibold text-slate-800 hover:text-primary-700 transition-colors">
-                                                          {r.periodName || (r as any).form || 'Performance Evaluation'}
+                                                          {monthSlice ? (
+                                                            <>
+                                                              {selectedSubmissionMonthLabel}
+                                                              <span className="ml-1.5 text-[10px] font-medium text-slate-400">({r.periodName || 'Yearly'})</span>
+                                                            </>
+                                                          ) : (r.periodName || (r as any).form || 'Performance Evaluation')}
                                                         </div>
                                                         <div className="text-[10px] text-slate-500 font-medium flex items-center gap-1.5 flex-wrap">
                                                           <span>{info.teamName}</span>
@@ -21094,27 +21310,31 @@ const topPerformersMonthlyColumns = useMemo(() => {
                                                     );
                                                   })()}
                                                 </td>
-                                                <td className="px-3 py-3 text-center">
-                                                  <span className="px-2 py-0.5 rounded-md text-[10px] font-bold uppercase bg-slate-100 text-slate-600 border border-slate-200">
-                                                    {r.frequency || 'Quarterly'}
-                                                  </span>
-                                                </td>
+                                                {submissionMonthFilter === 'all' && (
+                                                  <td className="px-3 py-3 text-center">
+                                                    <span className="px-2 py-0.5 rounded-md text-[10px] font-bold uppercase bg-slate-100 text-slate-600 border border-slate-200">
+                                                      {r.frequency || 'Quarterly'}
+                                                    </span>
+                                                  </td>
+                                                )}
                                                 <td className="px-3 py-3 text-center font-semibold text-slate-700">
-                                                  {r.employeeOverallScore != null && Number(r.employeeOverallScore) > 0
-                                                    ? `${Number(r.employeeOverallScore).toFixed(1)}%`
-                                                    : '—'}
+                                                  {monthSlice
+                                                    ? (monthSlice.selfScore != null ? `${monthSlice.selfScore.toFixed(1)}%` : '—')
+                                                    : (r.employeeOverallScore != null && Number(r.employeeOverallScore) > 0
+                                                      ? `${Number(r.employeeOverallScore).toFixed(1)}%`
+                                                      : '—')}
                                                 </td>
                                                 <td className="px-3 py-3 text-center">
-                                                  {r.managerScore != null ? (
-                                                    <span className="px-2 py-0.5 rounded-md text-xs font-bold bg-teal-50 text-teal-800 border border-teal-200">
-                                                      {Number(r.managerScore).toFixed(1)}%
+                                                  {(monthSlice ? monthSlice.mgrScore != null : r.managerScore != null) ? (
+                                                    <span className={`px-2 py-0.5 rounded-md text-xs font-bold border ${getScoreTierPillClass(Number(monthSlice ? monthSlice.mgrScore : r.managerScore))}`}>
+                                                      {Number(monthSlice ? monthSlice.mgrScore : r.managerScore).toFixed(1)}%
                                                     </span>
                                                   ) : (
                                                     <span className="text-[11px] text-slate-400 font-medium">Pending</span>
                                                   )}
                                                 </td>
                                                 <td className="px-4 py-3 text-center">
-                                                  {renderStatusBadge(r.status, r)}
+                                                  {monthSlice ? renderMonthStatusBadge(monthSlice) : renderStatusBadge(r.status, r)}
                                                 </td>
                                                 <td className="px-4 py-3 text-right">
                                                   {(() => {
@@ -21160,7 +21380,10 @@ const topPerformersMonthlyColumns = useMemo(() => {
                                                 </td>
                                               </tr>
                                             );
-                                          })}
+                                                  })}
+                                              </React.Fragment>
+                                            );
+                                          })()}
                                         </tbody>
                                       </table>
                                     </div>
@@ -21190,7 +21413,7 @@ const topPerformersMonthlyColumns = useMemo(() => {
                               <th className="px-4 py-3.5">Employee</th>
                               <th className="px-4 py-3.5">Department / Team</th>
                               <th className="px-4 py-3.5">Form / Period</th>
-                              <th className="px-3 py-3.5 text-center">Frequency</th>
+                              {submissionMonthFilter === 'all' && <th className="px-3 py-3.5 text-center">Frequency</th>}
                               <th className="px-3 py-3.5 text-center">Self Score</th>
                               <th className="px-3 py-3.5 text-center">Manager Score</th>
                               <th className="px-4 py-3.5 text-center">Status</th>
@@ -21200,6 +21423,7 @@ const topPerformersMonthlyColumns = useMemo(() => {
                           <tbody className="divide-y divide-slate-100">
                             {filteredSubmissionsList.map(r => {
                               const info = getEmployeeDisplayInfo(r);
+                              const monthSlice = getSubmissionMonthSlice(r);
                               const isCalibrated = r.managerScore != null || r.status === 'approved' || r.status === 'sm_final_approval';
 
                               return (
@@ -21243,33 +21467,42 @@ const topPerformersMonthlyColumns = useMemo(() => {
                                           nativeTitle={nativeTooltip}
                                         >
                                           <div className="font-semibold text-slate-800 hover:text-primary-700 transition-colors">
-                                            {r.periodName || (r as any).form || 'Performance Evaluation'}
+                                            {monthSlice ? (
+                                                            <>
+                                                              {selectedSubmissionMonthLabel}
+                                                              <span className="ml-1.5 text-[10px] font-medium text-slate-400">({r.periodName || 'Yearly'})</span>
+                                                            </>
+                                                          ) : (r.periodName || (r as any).form || 'Performance Evaluation')}
                                           </div>
                                         </SubmissionDatesHover>
                                       );
                                     })()}
                                   </td>
-                                  <td className="px-3 py-3.5 text-center">
-                                    <span className="px-2 py-0.5 rounded-md text-[10px] font-bold uppercase bg-slate-100 text-slate-600 border border-slate-200">
-                                      {r.frequency || 'Quarterly'}
-                                    </span>
-                                  </td>
+                                  {submissionMonthFilter === 'all' && (
+                                    <td className="px-3 py-3.5 text-center">
+                                      <span className="px-2 py-0.5 rounded-md text-[10px] font-bold uppercase bg-slate-100 text-slate-600 border border-slate-200">
+                                        {r.frequency || 'Quarterly'}
+                                      </span>
+                                    </td>
+                                  )}
                                   <td className="px-3 py-3.5 text-center font-semibold text-slate-700">
-                                    {r.employeeOverallScore != null && Number(r.employeeOverallScore) > 0
-                                      ? `${Number(r.employeeOverallScore).toFixed(1)}%`
-                                      : '—'}
+                                    {monthSlice
+                                      ? (monthSlice.selfScore != null ? `${monthSlice.selfScore.toFixed(1)}%` : '—')
+                                      : (r.employeeOverallScore != null && Number(r.employeeOverallScore) > 0
+                                        ? `${Number(r.employeeOverallScore).toFixed(1)}%`
+                                        : '—')}
                                   </td>
                                   <td className="px-3 py-3.5 text-center">
-                                    {r.managerScore != null ? (
-                                      <span className="px-2 py-0.5 rounded-md text-xs font-bold bg-teal-50 text-teal-800 border border-teal-200">
-                                        {Number(r.managerScore).toFixed(1)}%
+                                    {(monthSlice ? monthSlice.mgrScore != null : r.managerScore != null) ? (
+                                      <span className={`px-2 py-0.5 rounded-md text-xs font-bold border ${getScoreTierPillClass(Number(monthSlice ? monthSlice.mgrScore : r.managerScore))}`}>
+                                        {Number(monthSlice ? monthSlice.mgrScore : r.managerScore).toFixed(1)}%
                                       </span>
                                     ) : (
                                       <span className="text-[11px] text-slate-400 font-medium">Pending</span>
                                     )}
                                   </td>
                                   <td className="px-4 py-3.5 text-center">
-                                    {renderStatusBadge(r.status, r)}
+                                    {monthSlice ? renderMonthStatusBadge(monthSlice) : renderStatusBadge(r.status, r)}
                                   </td>
                                   <td className="px-4 py-3.5 text-right">
                                     <button
@@ -21751,7 +21984,9 @@ const topPerformersMonthlyColumns = useMemo(() => {
                   ? (curQuarterlyRec?.employeeScore != null ? Number(curQuarterlyRec.employeeScore) : 0)
                   : (curYearlyRec?.employeeScore != null ? Number(curYearlyRec.employeeScore) : 0)))
             : (selectedMgrResponse!.employeeOverallScore != null ? Number(selectedMgrResponse!.employeeOverallScore) : 0);
-          const rating = getRatingForScore(mgrScore);
+          // Yearly: an unfilled milestone (0%) must not drag the tier down to "Does Not Meet" —
+          // fall back to the YTD average until this milestone has a score.
+          const rating = getRatingForScore(isYearly && !(mgrScore > 0) && ytdScore !== null ? ytdScore : mgrScore);
           const cycleForResp = cycles.find(c => c.id === selectedMgrResponse!.cycleId);
           const cyclePeriod = isYearly
             ? `${curMilestoneName} Milestone • ${cycleForResp?.periodName || (selectedMgrResponse as any)?.periodName || 'Annual Evaluation'}`

@@ -85,6 +85,13 @@ class ArgsWrapper:
                 return default
         return val
 
+    def getlist(self, key):
+        """All values of a repeated query param (?k=a&k=b), like Flask's request.args.getlist."""
+        if hasattr(self.query_params, "getlist"):
+            return list(self.query_params.getlist(key))
+        val = self.query_params.get(key)
+        return [] if val is None else [val]
+
     def __getitem__(self, key):
         return self.query_params[key]
 
