@@ -2662,7 +2662,7 @@ if (isHalfDayLeave(leave.total_days)) return false;
 
     // Employees list (served from the backend Redis cache) -> then shift data
     // that needs the logged-in employee's code/name.
-    const employeesPromise = getEmployees().then((empData) => {
+    const employeesPromise = getEmployees(true).then((empData) => {
       setEmployees(empData);
       return Array.isArray(empData)
         ? empData.find((emp: any) => Number(emp.user_id) === Number(user?.id))
