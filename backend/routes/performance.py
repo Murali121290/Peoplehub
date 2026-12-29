@@ -23,6 +23,7 @@ import hashlib
 import jwt
 import re
 import threading
+import copy
 import time
 
 performance_bp = Blueprint("performance", __name__)
@@ -134,6 +135,59 @@ if not _sa_event.contains(_perf_session_factory, "after_flush", _mark_perf_chang
     _sa_event.listen(_perf_session_factory, "after_flush", _mark_perf_changes)
     _sa_event.listen(_perf_session_factory, "after_commit", _invalidate_perf_after_commit)
     _sa_event.listen(_perf_session_factory, "after_rollback", _clear_perf_flag_after_rollback)
+
+# ---------------------------------------------------------------------------
+# Project Management: each deliverable can earn at most its own weight, from
+# December 2026 onward (earlier, already-approved months keep their scores).
+# The frontend score function reads the per-KPI "capAtWeight" flag.
+# ---------------------------------------------------------------------------
+PM_CAP_TEAMS = {"project management"}
+PM_CAP_FROM = "2026-12-01"
+
+
+def _emp_team_name(db_emp, fallback=""):
+    try:
+        if db_emp is not None and getattr(db_emp, "team", None) and getattr(db_emp.team, "name", None):
+            return db_emp.team.name.strip()
+        if db_emp is not None and getattr(db_emp, "department", None):
+            return str(db_emp.department).strip()
+    except Exception:
+        pass
+    return (fallback or "").strip()
+
+
+def _flag_kpis(categories):
+    for cat in categories or []:
+        if isinstance(cat, dict):
+            for k in cat.get("kpis") or []:
+                if isinstance(k, dict):
+                    k["capAtWeight"] = True
+
+
+def with_pm_weight_cap(metrics_data, db_emp, fallback_team=""):
+    """Copy of metrics_data with capAtWeight on every KPI when the employee is in a capped team.
+    Milestone records (monthly/weekly/daily/quarterly) are flagged only from PM_CAP_FROM and only
+    while not yet approved, so approved history is never re-scored."""
+    if _emp_team_name(db_emp, fallback_team).lower() not in PM_CAP_TEAMS:
+        return metrics_data
+    md = copy.deepcopy(metrics_data)
+    if isinstance(md, list):
+        _flag_kpis(md)
+        return md
+    if not isinstance(md, dict):
+        return md
+    _flag_kpis(md.get("categories"))
+    for key in ("daily_records", "weekly_records", "monthly_records", "quarterly_records"):
+        for rec in md.get(key) or []:
+            if not isinstance(rec, dict):
+                continue
+            if str(rec.get("startDate") or "") < PM_CAP_FROM:
+                continue
+            if str(rec.get("status") or "").lower() in ("manager_approved", "approved", "completed"):
+                continue
+            _flag_kpis(rec.get("categories"))
+    return md
+
 
 @performance_bp.route("/", methods=["GET"])
 @auth_required
@@ -5429,7 +5483,7 @@ def assign_kpi_metrics():
                 record.description = desc_text
                 record.team_id = str(team_id)[:100] if team_id else record.team_id
                 record.team_name = team_name[:255] if team_name else record.team_name
-                record.metrics_data = updated_metrics_data
+                record.metrics_data = with_pm_weight_cap(updated_metrics_data, db_emp, team_name)
                 record.target_score = "100"
                 record.weightage = "100"
                 record.reporting_manager = emp_rm if emp_rm else record.reporting_manager
@@ -5450,7 +5504,7 @@ def assign_kpi_metrics():
                     form=form_name[:255],
                     team_id=str(team_id)[:100],
                     team_name=(team_name or "")[:255],
-                    metrics_data=final_metrics_data,
+                    metrics_data=with_pm_weight_cap(final_metrics_data, db_emp, team_name),
                     performance_metrics=form_name[:255],
                     description=desc_text,
                     target_score="100",

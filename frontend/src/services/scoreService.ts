@@ -300,7 +300,9 @@ export const calculateKPIScore = (
   const targetNum = target > 0 ? target : 1;
   const ratio = Math.max(0, numericActual / targetNum);
   const achievementPercentage = Number((ratio * 100).toFixed(2));
-  const earnedScore = Number((ratio * maxScore).toFixed(2));
+  // Over-achievement normally earns more than the weight (only the category total is capped).
+  // Deliverables flagged capAtWeight (Project Management) can earn at most their own weight.
+  const earnedScore = Number((kpi.capAtWeight ? Math.min(ratio, 1) * maxScore : ratio * maxScore).toFixed(2));
 
   return {
     achievementPercentage,
