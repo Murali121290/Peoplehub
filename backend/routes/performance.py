@@ -186,7 +186,71 @@ def with_pm_weight_cap(metrics_data, db_emp, fallback_team=""):
             if str(rec.get("status") or "").lower() in ("manager_approved", "approved", "completed"):
                 continue
             _flag_kpis(rec.get("categories"))
+            _cap_stored_scores(rec, rec.get("categories") or md.get("categories") or [])
     return md
+
+
+def _num(v):
+    try:
+        return float(v)
+    except (TypeError, ValueError):
+        return None
+
+
+def _category_earned(cat_weight, kpis, raw_sum):
+    """Python copy of frontend calculateCategoryEarned (scoreService.ts)."""
+    if not cat_weight or cat_weight <= 0:
+        return round(raw_sum, 2)
+    kw_sum = sum((_num(k.get("targetScore") if k.get("targetScore") is not None else k.get("weightage")) or 0) for k in kpis)
+    if kw_sum <= 0:
+        return 0
+    if kw_sum > cat_weight:
+        return round(min(cat_weight, raw_sum / 100 * cat_weight), 2)
+    return round(min(cat_weight, raw_sum), 2)
+
+
+def _cap_stored_scores(rec, categories):
+    """Scores already saved in kpiEntries (submitted before the cap) are shown as-is by the page,
+    so cap each at its deliverable weight and recompute the month totals."""
+    entries = rec.get("kpiEntries")
+    if not isinstance(entries, dict) or not entries:
+        return
+    changed = False
+    totals = {"earnedScore": 0.0, "managerScore": 0.0}
+    has_mgr = False
+    for cat in categories:
+        if not isinstance(cat, dict):
+            continue
+        kpis = [k for k in (cat.get("kpis") or []) if isinstance(k, dict)]
+        raw = {"earnedScore": 0.0, "managerScore": 0.0}
+        for k in kpis:
+            w = _num(k.get("targetScore") if k.get("targetScore") is not None else k.get("weightage"))
+            for key in {k.get("id"), k.get("name")} - {None, ""}:
+                e = entries.get(key)
+                if not isinstance(e, dict):
+                    continue
+                for a, b in (("earnedScore", "earned_score"), ("managerScore", "manager_score")):
+                    for f in (a, b):
+                        v = _num(e.get(f))
+                        if v is not None and w is not None and v > w:
+                            e[f] = round(w, 2)
+                            changed = True
+            e = entries.get(k.get("id")) or entries.get(k.get("name"))
+            if isinstance(e, dict):
+                raw["earnedScore"] += _num(e.get("earnedScore")) or 0
+                mv = _num(e.get("managerScore"))
+                if mv is not None:
+                    has_mgr = True
+                    raw["managerScore"] += mv
+        cw = _num(cat.get("weightage") if cat.get("weightage") is not None else cat.get("weight"))
+        for t in totals:
+            totals[t] += _category_earned(cw, kpis, raw[t])
+    if not changed:
+        return
+    if _num(rec.get("employeeScore")) is not None:
+        rec["employeeScore"] = round(totals["earnedScore"], 2)
+    if has_mgr and _num(rec.get("managerScore")) is not None:
+        rec["managerScore"] = round(totals["managerScore"], 2)
 
 
 @performance_bp.route("/", methods=["GET"])
