@@ -500,7 +500,9 @@ const LeaveTab: React.FC<LeaveTabProps> = ({
 
   const upcomingLeaves = React.useMemo(() => {
     return myRequests.filter((req: any) => {
-      const dateStr = req.request_type === "Permission" ? req.permission_date : req.from_date;
+      // Use the END date: a leave that has started but not ended (e.g. 30 Dec - 04 Jan seen on 30 Dec)
+      // stays here until it finishes. History takes end date <= today, so each leave is in exactly one list.
+      const dateStr = req.request_type === "Permission" ? req.permission_date : (req.to_date || req.from_date);
       return (req.status === "Pending" || req.status === "Approved") && dateStr > todayStr && req.status !== "Cancelled" && req.status !== "Rejected";
     }).sort((a: any, b: any) => {
       const dateA = a.from_date || a.permission_date || "";
