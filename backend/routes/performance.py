@@ -4318,7 +4318,12 @@ def get_kpi_evaluations():
             query = query.filter(KpiEvaluation.team_id == str(team_id_filter))
             
         records = query.order_by(KpiEvaluation.updated_at.desc(), KpiEvaluation.id.desc()).all()
-        eval_list = [r.to_dict() for r in records]
+        eval_list = []
+        for r in records:
+            d = r.to_dict()
+            if d.get("metrics_data"):
+                d["metrics_data"] = with_pm_weight_cap(d["metrics_data"], None, d.get("team_name") or "")
+            eval_list.append(d)
 
         # Also include matching daily & weekly evaluations from JSON store (data/uploads/evaluations/evaluation_store.json)
         store = read_eval_store()
