@@ -8008,6 +8008,7 @@ export const EvaluationTab: React.FC = () => {
     const curQuarterRec = (selectedMgrResponse.quarterly_records || []).find(q => q.quarterIndex === qIndex);
     const nextActuals: Record<string, string | number> = {};
     const nextRemarks: Record<string, string> = {};
+    const nextWaived: Record<string, boolean> = {};
 
     selectedMgrCategories.forEach(cat => {
       cat.kpis.forEach(kpi => {
@@ -8016,16 +8017,22 @@ export const EvaluationTab: React.FC = () => {
         const mgrActual = entry?.managerActualValue ?? entry?.manager_actual_pm ?? empActual;
         nextActuals[kpi.id] = mgrActual;
         nextRemarks[kpi.id] = entry?.managerRemarks ?? entry?.manager_remark ?? '';
+        nextWaived[kpi.id] = Boolean(entry?.isWaived || (entry as any)?.fullCreditGranted);
       });
     });
 
     setMgrKpiActuals(nextActuals);
     setMgrKpiRemarks(nextRemarks);
+    setMgrWaivedShortfall(nextWaived);
 
     let totalScore = 0;
     selectedMgrCategories.forEach(cat => {
       let rawCat = 0;
       cat.kpis.forEach(kpi => {
+        if (nextWaived[kpi.id]) {
+          rawCat += (Number(kpi.targetScore ?? kpi.weightage) || 0);
+          return;
+        }
         const actualVal = nextActuals[kpi.id];
         const calc = calculateKPIScore(kpi, actualVal);
         rawCat += calc.earnedScore;
@@ -8055,6 +8062,9 @@ export const EvaluationTab: React.FC = () => {
         const isInsuff = Boolean(respEntry?.isInsufficient ?? (respEntry as any)?.is_insufficient);
         const mgrActual = mgrKpiActuals[kpi.id] !== undefined ? mgrKpiActuals[kpi.id] : empActual;
         const calc = calculateKPIScore(kpi, mgrActual);
+        // "Waive Shortage" = full credit (same as monthly/weekly/daily)
+        const isWaived = Boolean(mgrWaivedShortfall[kpi.id]);
+        const finalScore = isWaived ? (Number(kpi.targetScore ?? kpi.weightage) || 0) : calc.earnedScore;
         payloadEntries[kpi.id] = {
           actualValue: empActual,
           actual_value: empActual,
@@ -8066,10 +8076,12 @@ export const EvaluationTab: React.FC = () => {
           is_insufficient: isInsuff,
           managerActualValue: mgrActual,
           manager_actual_pm: mgrActual,
-          managerScore: Number(calc.earnedScore.toFixed(2)),
-          manager_score: Number(calc.earnedScore.toFixed(2)),
+          managerScore: Number(finalScore.toFixed(2)),
+          manager_score: Number(finalScore.toFixed(2)),
           managerRemarks: mgrKpiRemarks[kpi.id] || '',
-          manager_remark: mgrKpiRemarks[kpi.id] || ''
+          manager_remark: mgrKpiRemarks[kpi.id] || '',
+          isWaived: isWaived,
+          fullCreditGranted: isWaived
         };
         if (kpi.name) {
           payloadEntries[kpi.name] = payloadEntries[kpi.id];
@@ -8633,6 +8645,7 @@ export const EvaluationTab: React.FC = () => {
     const curMonthRec = (selectedMgrResponse.monthly_records || []).find(m => m.monthIndex === mIndex);
     const nextActuals: Record<string, string | number> = {};
     const nextRemarks: Record<string, string> = {};
+    const nextWaived: Record<string, boolean> = {};
 
     selectedMgrCategories.forEach(cat => {
       cat.kpis.forEach(kpi => {
@@ -8641,16 +8654,22 @@ export const EvaluationTab: React.FC = () => {
         const mgrActual = entry?.managerActualValue ?? entry?.manager_actual_pm ?? empActual;
         nextActuals[kpi.id] = mgrActual;
         nextRemarks[kpi.id] = entry?.managerRemarks ?? entry?.manager_remark ?? '';
+        nextWaived[kpi.id] = Boolean(entry?.isWaived || (entry as any)?.fullCreditGranted);
       });
     });
 
     setMgrKpiActuals(nextActuals);
     setMgrKpiRemarks(nextRemarks);
+    setMgrWaivedShortfall(nextWaived);
 
     let totalScore = 0;
     selectedMgrCategories.forEach(cat => {
       let rawCat = 0;
       cat.kpis.forEach(kpi => {
+        if (nextWaived[kpi.id]) {
+          rawCat += (Number(kpi.targetScore ?? kpi.weightage) || 0);
+          return;
+        }
         const actualVal = nextActuals[kpi.id];
         const calc = calculateKPIScore(kpi, actualVal);
         rawCat += calc.earnedScore;
@@ -8682,6 +8701,10 @@ export const EvaluationTab: React.FC = () => {
         const isInsuff = Boolean(respEntry?.isInsufficient ?? (respEntry as any)?.is_insufficient);
         const mgrActual = mgrKpiActuals[kpi.id] !== undefined ? mgrKpiActuals[kpi.id] : empActual;
         const calc = calculateKPIScore(kpi, mgrActual);
+        // "Waive Shortage" = full credit: save the flag and the full weight (same as weekly/daily/quarterly),
+        // otherwise the waiver is lost on reload and the month recalculates without it.
+        const isWaived = Boolean(mgrWaivedShortfall[kpi.id]);
+        const finalScore = isWaived ? (Number(kpi.targetScore ?? kpi.weightage) || 0) : calc.earnedScore;
         payloadEntries[kpi.id] = {
           actualValue: empActual,
           actual_value: empActual,
@@ -8693,10 +8716,12 @@ export const EvaluationTab: React.FC = () => {
           is_insufficient: isInsuff,
           managerActualValue: mgrActual,
           manager_actual_pm: mgrActual,
-          managerScore: Number(calc.earnedScore.toFixed(2)),
-          manager_score: Number(calc.earnedScore.toFixed(2)),
+          managerScore: Number(finalScore.toFixed(2)),
+          manager_score: Number(finalScore.toFixed(2)),
           managerRemarks: mgrKpiRemarks[kpi.id] || '',
-          manager_remark: mgrKpiRemarks[kpi.id] || ''
+          manager_remark: mgrKpiRemarks[kpi.id] || '',
+          isWaived: isWaived,
+          fullCreditGranted: isWaived
         };
         if (kpi.name) {
           payloadEntries[kpi.name] = payloadEntries[kpi.id];

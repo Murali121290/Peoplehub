@@ -12,6 +12,8 @@ export interface KPIItem {
   name: string;
   description?: string;
   targetScore: number; // e.g. 10%
+  /** Earned score may not exceed this deliverable's weight (targetScore). Set for Project Management from Dec 2026. */
+  capAtWeight?: boolean;
   weightage?: number;  // e.g. 30%
   targetFromManager?: string | number; // e.g. "3", "1950", "1", "<2"
   targetValue: number;

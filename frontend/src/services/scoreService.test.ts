@@ -151,5 +151,27 @@ describe('scoreService', () => {
       expect(catEarned80).toBe(20);
     });
   });
-});
 
+  describe('capAtWeight (Project Management from Dec 2026)', () => {
+    const base = (cap?: boolean): KPIItem => ({
+      id: 'k', name: 'Simple Projects', targetScore: 3.33, weightage: 3.33,
+      targetFromManager: '3', targetValue: 3, unit: 'projects',
+      scoringDirection: 'higher_is_better', measurementType: 'number', isRequired: true,
+      ...(cap ? { capAtWeight: true } : {}),
+    } as KPIItem);
+
+    it('over-achievement earns more than the weight when not capped (other teams)', () => {
+      expect(calculateKPIScore(base(), 18).earnedScore).toBe(19.98);
+    });
+
+    it('over-achievement is capped at the weight when capAtWeight is set', () => {
+      const r = calculateKPIScore(base(true), 18);
+      expect(r.earnedScore).toBe(3.33);
+      expect(r.achievementPercentage).toBe(600);
+    });
+
+    it('under-achievement is unchanged by the cap', () => {
+      expect(calculateKPIScore(base(true), 1.5).earnedScore).toBe(calculateKPIScore(base(), 1.5).earnedScore);
+    });
+  });
+});
