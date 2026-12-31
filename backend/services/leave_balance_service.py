@@ -5,12 +5,24 @@ import json
 
 from models.database import db
 from models.employee import Employee
-from models.leave import EmployeeLeaveBalance, LeaveCreditHistory
+from models.leave import EmployeeLeaveBalance, LeaveCreditHistory, LeaveRequest
 from sqlalchemy import func
 
 CL_SL_NAMES = ["cl/sl", "cl / sl", "sl/cl", "sl / cl", "casual leave", "sick leave"]
 PL_NAMES = ["pl", "privilege leave", "privileged leave", "earned leave"]
 PERMISSION_NAMES = ["permission", "permissions"]
+
+def _has_completed_months(joining_date, months: int, ref_date: date) -> bool:
+    """Return True if ref_date is on or after joining_date + months."""
+    if not joining_date:
+        return True
+    total_months = joining_date.month + months
+    new_y = joining_date.year + (total_months - 1) // 12
+    new_m = (total_months - 1) % 12 + 1
+    _, last_day = calendar.monthrange(new_y, new_m)
+    eligible_date = date(new_y, new_m, min(joining_date.day, last_day))
+    return ref_date >= eligible_date
+
 
 def _find_balance(employee_id: int, name_list: list) -> "EmployeeLeaveBalance | None":
     """Return the first matching EmployeeLeaveBalance row for this employee."""
@@ -34,24 +46,8 @@ def update_leave_balance(employee):
     today = datetime.today()
 
     # ── Check if employee has completed 6 months since joining ───────────────
-    if employee.joining_date:
-        y = employee.joining_date.year
-        m = employee.joining_date.month
-        d = employee.joining_date.day
-
-        new_m = m + 6
-        new_y = y
-        if new_m > 12:
-            new_y += (new_m - 1) // 12
-            new_m = (new_m - 1) % 12 + 1
-
-        _, last_day = calendar.monthrange(new_y, new_m)
-        new_d = min(d, last_day)
-
-        eligible_date = date(new_y, new_m, new_d)
-
-        if today.date() < eligible_date:
-            return False
+    if not _has_completed_months(employee.joining_date, 6, today.date()):
+        return False
 
     # Only run on or after the 25th
     if today.day < 25:
@@ -174,50 +170,67 @@ def update_all_employee_pl_balances():
     updated_details = []
 
     for employee in employees:
-        is_eligible_for_pl = True
-        if employee.joining_date:
-            y = employee.joining_date.year
-            m = employee.joining_date.month
-            d = employee.joining_date.day
-            
-            new_y = y + 1
-            _, last_day = calendar.monthrange(new_y, m)
-            new_d = min(d, last_day)
-            
-            eligible_date_pl = date(new_y, m, new_d)
-            if today.date() < eligible_date_pl:
-                is_eligible_for_pl = False
-                
+        is_eligible_for_pl = _has_completed_months(employee.joining_date, 12, today.date())
+        is_eligible_for_cl = _has_completed_months(employee.joining_date, 6, today.date())
+
+        prev_parts = []
+        curr_parts = []
+        emp_updated = False
+
         if is_eligible_for_pl:
             pl_bal = _find_balance(employee.id, PL_NAMES)
-            prev_pl = pl_bal.available if pl_bal else 0.0
+            prev_pl = pl_bal.available if pl_bal else (employee.privilege_leave or 0.0)
 
-            # Add 15 days
-            new_pl_val = (employee.privilege_leave or 0.0) + 15.0
-            # Cap at 30 days
-            if new_pl_val > 30.0:
-                new_pl_val = 30.0
-
+            # Add 15 days, capped at 30 days
+            new_pl_val = min((employee.privilege_leave or 0.0) + 15.0, 30.0)
             employee.privilege_leave = new_pl_val
 
             if pl_bal:
-                new_pl_bal = (pl_bal.available or 0.0) + 15.0
-                if new_pl_bal > 30.0:
-                    new_pl_bal = 30.0
+                new_pl_bal = min((pl_bal.available or 0.0) + 15.0, 30.0)
                 pl_bal.available = new_pl_bal
             else:
                 new_pl_bal = new_pl_val
 
+            prev_parts.append(f"PL: {prev_pl}")
+            curr_parts.append(f"PL: {new_pl_bal}")
+            emp_updated = True
+
+        if is_eligible_for_cl:
+            cl_sl_bal = _find_balance(employee.id, CL_SL_NAMES)
+            prev_cl = cl_sl_bal.available if cl_sl_bal else (employee.casual_leave or 0.0)
+
+            period_start = date(current_year - 1, 12, 24)
+            period_end = date(current_year - 1, 12, 31)
+            availed_cl_reqs = LeaveRequest.query.filter(
+                LeaveRequest.employee_id == employee.id,
+                func.lower(LeaveRequest.leave_type).in_(CL_SL_NAMES),
+                func.lower(LeaveRequest.status).in_(["approved", "taken"]),
+                LeaveRequest.from_date <= period_end,
+                LeaveRequest.to_date >= period_start,
+            ).all()
+            taken_cl_days = sum(r.total_days or 0.0 for r in availed_cl_reqs)
+
+            # 0 days taken -> 1.0; 0.5 days taken -> 0.5; >= 1.0 days taken -> 0.0
+            new_cl_val = max(0.0, 1.0 - taken_cl_days)
+
+            employee.casual_leave = new_cl_val
+            if cl_sl_bal:
+                cl_sl_bal.available = new_cl_val
+
+            prev_parts.append(f"CL/SL: {prev_cl}")
+            curr_parts.append(f"CL/SL: {new_cl_val}")
+            emp_updated = True
+
+        if emp_updated:
             updated_count += 1
-            
             doj = str(employee.joining_date) if employee.joining_date else "N/A"
             name = f"{employee.first_name} {employee.last_name}".strip() or str(employee.employee_id)
-            
+
             updated_details.append({
                 "name": name,
                 "doj": doj,
-                "previous_leave": f"PL: {prev_pl}",
-                "current_leave": f"PL: {new_pl_bal}"
+                "previous_leave": ", ".join(prev_parts),
+                "current_leave": ", ".join(curr_parts)
             })
 
     if updated_count > 0:

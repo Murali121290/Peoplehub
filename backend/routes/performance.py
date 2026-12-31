@@ -3392,21 +3392,22 @@ def _build_and_cache_evaluation_data(cache_key: str):
                 db_quarterly_records = []
                 db_daily_records = []
                 milestone_freq = None
-                if isinstance(rec.metrics_data, list):
-                    db_cats = rec.metrics_data
-                elif isinstance(rec.metrics_data, dict):
-                    if "categories" in rec.metrics_data and isinstance(rec.metrics_data["categories"], list):
-                        db_cats = rec.metrics_data["categories"]
-                    if "monthly_records" in rec.metrics_data and isinstance(rec.metrics_data["monthly_records"], list):
-                        db_monthly_records = rec.metrics_data["monthly_records"]
-                    if "weekly_records" in rec.metrics_data and isinstance(rec.metrics_data["weekly_records"], list):
-                        db_weekly_records = rec.metrics_data["weekly_records"]
-                    if "quarterly_records" in rec.metrics_data and isinstance(rec.metrics_data["quarterly_records"], list):
-                        db_quarterly_records = rec.metrics_data["quarterly_records"]
-                    if "daily_records" in rec.metrics_data and isinstance(rec.metrics_data["daily_records"], list):
-                        db_daily_records = rec.metrics_data["daily_records"]
-                    if "milestone_frequency" in rec.metrics_data:
-                        milestone_freq = rec.metrics_data["milestone_frequency"]
+                _md = with_pm_weight_cap(rec.metrics_data, emp_obj, rec.team_name or "") if rec.metrics_data else rec.metrics_data
+                if isinstance(_md, list):
+                    db_cats = _md
+                elif isinstance(_md, dict):
+                    if "categories" in _md and isinstance(_md["categories"], list):
+                        db_cats = _md["categories"]
+                    if "monthly_records" in _md and isinstance(_md["monthly_records"], list):
+                        db_monthly_records = _md["monthly_records"]
+                    if "weekly_records" in _md and isinstance(_md["weekly_records"], list):
+                        db_weekly_records = _md["weekly_records"]
+                    if "quarterly_records" in _md and isinstance(_md["quarterly_records"], list):
+                        db_quarterly_records = _md["quarterly_records"]
+                    if "daily_records" in _md and isinstance(_md["daily_records"], list):
+                        db_daily_records = _md["daily_records"]
+                    if "milestone_frequency" in _md:
+                        milestone_freq = _md["milestone_frequency"]
 
                 if not db_monthly_records and not db_weekly_records and not db_quarterly_records and not db_daily_records:
                     matching_json_r = next((
@@ -3467,7 +3468,7 @@ def _build_and_cache_evaluation_data(cache_key: str):
                     "leaveDays": rec.leave_days or 0,
                     "holidayDays": rec.holiday_days or 0,
                     "categories": db_cats,
-                    "metrics_data": rec.metrics_data,
+                    "metrics_data": _md,
                     "monthly_records": db_monthly_records,
                     "weekly_records": db_weekly_records,
                     "quarterly_records": db_quarterly_records,
@@ -4318,7 +4319,12 @@ def get_kpi_evaluations():
             query = query.filter(KpiEvaluation.team_id == str(team_id_filter))
             
         records = query.order_by(KpiEvaluation.updated_at.desc(), KpiEvaluation.id.desc()).all()
-        eval_list = [r.to_dict() for r in records]
+        eval_list = []
+        for r in records:
+            d = r.to_dict()
+            if d.get("metrics_data"):
+                d["metrics_data"] = with_pm_weight_cap(d["metrics_data"], None, d.get("team_name") or "")
+            eval_list.append(d)
 
         # Also include matching daily & weekly evaluations from JSON store (data/uploads/evaluations/evaluation_store.json)
         store = read_eval_store()
