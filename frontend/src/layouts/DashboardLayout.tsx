@@ -2,7 +2,6 @@ import { API_URL, getProfileImageUrl } from "../config/api";
 import React, { useEffect, useRef, useState } from "react";
 import { useNavigate, useLocation } from "react-router-dom";
 import NewYearCelebrationOverlay from "../components/NewYearCelebrationOverlay";
-import NewYearGreetingModal from "../components/NewYearGreetingModal";
 import { useAuthStore } from "../store/authStore";
 import { AnimatePresence } from "framer-motion";
 import toast from "react-hot-toast";
@@ -945,10 +944,6 @@ const DashboardLayout: React.FC<{ children: React.ReactNode }> = ({
   return (
     <div className="min-h-screen bg-neutral-50">
       <NewYearCelebrationOverlay />
-      <NewYearGreetingModal
-        userId={user?.id}
-        userName={user?.full_name}
-      />
       {/* Attendance Detail Modal */}
       {showAttendanceModal && selectedEmployee && (
         <AttendanceDetailModal
