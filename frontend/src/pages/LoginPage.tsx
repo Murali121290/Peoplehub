@@ -5,6 +5,7 @@ import toast from "react-hot-toast";
 import axios from "axios";
 import { useAuthStore } from "../store/authStore";
 import { BASE_API_URL } from "../config/api";
+import NewYearCelebrationOverlay from "../components/NewYearCelebrationOverlay";
 import {
   LockClosedIcon,
   UserCircleIcon,
@@ -246,6 +247,7 @@ const LoginPage: React.FC = () => {
 
   return (
     <div className="relative min-h-screen flex flex-col overflow-hidden text-neutral-800">
+      <NewYearCelebrationOverlay />
       <style>{`
         @import url('https://fonts.googleapis.com/css2?family=Inter:wght@300;400;500;600;700;800;900&family=Outfit:wght@300;400;500;600;700;800;900&display=swap');
 

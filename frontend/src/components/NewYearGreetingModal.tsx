@@ -1,5 +1,5 @@
 import React, { useEffect, useState } from 'react';
-import { Sparkles, X } from 'lucide-react';
+import { Sparkles, X, ArrowRight } from 'lucide-react';
 
 interface NewYearGreetingModalProps {
   userId?: string | number;
@@ -43,44 +43,53 @@ export const NewYearGreetingModal: React.FC<NewYearGreetingModalProps> = ({
   const displayName = userName?.trim() || 'Team';
 
   return (
-    <div className="fixed inset-0 z-[100] flex items-center justify-center bg-black/60 backdrop-blur-sm p-4 animate-fadeIn">
-      <div className="relative w-full max-w-md overflow-hidden rounded-2xl bg-white shadow-2xl border border-amber-100">
-        {/* Close button */}
+    <div className="fixed inset-0 z-[100] flex flex-col items-center justify-center overflow-hidden bg-gradient-to-br from-slate-950 via-indigo-950 to-purple-950 text-white p-6">
+      {/* Ambient glow */}
+      <div
+        aria-hidden="true"
+        className="pointer-events-none absolute -top-32 left-1/2 h-96 w-96 -translate-x-1/2 rounded-full bg-amber-500/20 blur-3xl"
+      />
+      <div
+        aria-hidden="true"
+        className="pointer-events-none absolute -bottom-32 right-1/4 h-96 w-96 rounded-full bg-purple-500/20 blur-3xl"
+      />
+
+      {/* Close button */}
+      <button
+        onClick={handleClose}
+        aria-label="Close New Year greeting"
+        className="absolute right-6 top-6 z-10 rounded-full bg-white/10 p-2.5 text-white/80 hover:bg-white/20 hover:text-white transition-colors"
+      >
+        <X className="h-5 w-5" />
+      </button>
+
+      {/* Full-page centered content */}
+      <div className="relative z-10 mx-auto flex max-w-2xl flex-col items-center text-center">
+        <div className="mb-6 flex h-20 w-20 items-center justify-center rounded-full bg-gradient-to-br from-amber-400/25 to-purple-500/25 ring-2 ring-amber-300/60 shadow-lg shadow-amber-500/20">
+          <Sparkles className="h-10 w-10 text-amber-300" />
+        </div>
+
+        <span className="inline-flex items-center gap-2 rounded-full border border-amber-300/30 bg-amber-400/15 px-4 py-1 text-xs font-semibold uppercase tracking-[0.2em] text-amber-200">
+          🎉 Happy New Year {currentYear} 🎉
+        </span>
+
+        <h1 className="mt-6 bg-gradient-to-r from-white via-amber-100 to-amber-300 bg-clip-text text-4xl font-extrabold tracking-tight text-transparent sm:text-6xl">
+          Cheers to {currentYear}, {displayName}!
+        </h1>
+
+        <p className="mt-6 max-w-xl text-base leading-relaxed text-indigo-100/85 sm:text-lg">
+          Wishing you a year filled with growth, collaboration, good health, and
+          new milestones. Thank you for being a valued part of our team—let’s
+          make {currentYear} our best year yet!
+        </p>
+
         <button
           onClick={handleClose}
-          aria-label="Close New Year greeting"
-          className="absolute right-3 top-3 z-10 rounded-full bg-white/20 p-1.5 text-white hover:bg-white/30 transition-colors"
+          className="mt-10 inline-flex items-center gap-2 rounded-2xl bg-gradient-to-r from-amber-400 to-amber-500 px-8 py-3.5 text-base font-semibold text-slate-950 shadow-xl shadow-amber-500/25 hover:from-amber-300 hover:to-amber-400 transition-all"
         >
-          <X className="h-4 w-4" />
+          Continue to PeopleHub
+          <ArrowRight className="h-5 w-5" />
         </button>
-
-        {/* Festive Header */}
-        <div className="relative bg-gradient-to-br from-indigo-900 via-purple-800 to-amber-600 px-6 py-8 text-center text-white">
-          <div className="mx-auto mb-3 flex h-14 w-14 items-center justify-center rounded-full bg-white/15 ring-2 ring-amber-300/60">
-            <Sparkles className="h-7 w-7 text-amber-300" />
-          </div>
-          <span className="inline-block rounded-full bg-amber-400/20 px-3 py-0.5 text-xs font-semibold tracking-wider text-amber-200 border border-amber-300/30">
-            HAPPY NEW YEAR {currentYear}
-          </span>
-          <h2 className="mt-3 text-2xl font-bold tracking-tight">
-            Cheers to {currentYear}, {displayName}!
-          </h2>
-        </div>
-
-        {/* Body */}
-        <div className="px-6 py-6 text-center space-y-4">
-          <p className="text-sm text-neutral-600 leading-relaxed">
-            Wishing you a year filled with growth, collaboration, good health, and
-            new milestones. Thank you for being a valued part of our team!
-          </p>
-
-          <button
-            onClick={handleClose}
-            className="w-full rounded-xl bg-gradient-to-r from-indigo-600 to-purple-600 px-5 py-2.5 text-sm font-semibold text-white shadow-md hover:from-indigo-700 hover:to-purple-700 transition-all"
-          >
-            Continue to PeopleHub
-          </button>
-        </div>
       </div>
     </div>
   );
