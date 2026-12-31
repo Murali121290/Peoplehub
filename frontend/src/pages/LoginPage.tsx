@@ -796,7 +796,7 @@ const LoginPage: React.FC = () => {
           gap: "10px",
         }}
       >
-        <span>© 2026 <span style={{ color: "#FBBF24", fontWeight: 500 }}>S4Carlisle Publishing Services Pvt Ltd.</span> All rights reserved.</span>
+        <span>© {new Date().getFullYear()} <span style={{ color: "#FBBF24", fontWeight: 500 }}>S4Carlisle Publishing Services Pvt Ltd.</span> All rights reserved.</span>
       </footer>
     </div>
   );
