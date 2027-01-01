@@ -5,11 +5,246 @@ import Panel from '../components/Panel';
 import { Button } from '../../../components/ui/Button';
 import { Card } from '../../../components/ui/Card';
 import { ConfirmDialog, Modal } from '../../../components/ui/Modal';
-import { PlusIcon, TrashIcon } from '@heroicons/react/24/outline';
+import {
+  PlusIcon,
+  TrashIcon,
+  ArrowDownTrayIcon,
+  ArrowUpTrayIcon,
+  DocumentCheckIcon,
+  InformationCircleIcon,
+  TableCellsIcon,
+} from '@heroicons/react/24/outline';
 
 import { API_URL as CONFIG_API_URL } from '../../../config/api';
 
 const API_URL = `${CONFIG_API_URL}/api`;
+
+const authHeaders = () => ({ Authorization: `Bearer ${localStorage.getItem('token')}` });
+
+const fmtBal = (v: any) => (v === null || v === undefined ? '—' : String(v));
+
+const BulkLeaveBalanceUpload: React.FC = () => {
+  const [file, setFile] = useState<File | null>(null);
+  const [preview, setPreview] = useState<any | null>(null);
+  const [busy, setBusy] = useState(false);
+  const inputRef = React.useRef<HTMLInputElement>(null);
+
+  const reset = () => {
+    setFile(null);
+    setPreview(null);
+    if (inputRef.current) inputRef.current.value = '';
+  };
+
+  const downloadTemplate = async () => {
+    try {
+      const res = await axios.get(`${API_URL}/leaves/balances/template`, { headers: authHeaders(), responseType: 'blob' });
+      const url = URL.createObjectURL(res.data);
+      const a = document.createElement('a');
+      a.href = url;
+      a.download = `leave_balances_${new Date().toISOString().slice(0, 10)}.xlsx`;
+      a.click();
+      URL.revokeObjectURL(url);
+    } catch {
+      toast.error('Could not download leave balances');
+    }
+  };
+
+  const send = async (dryRun: boolean, f: File) => {
+    const form = new FormData();
+    form.append('file', f);
+    const res = await axios.post(`${API_URL}/leaves/balances/upload${dryRun ? '?dry_run=1' : ''}`, form, { headers: authHeaders() });
+    return res.data;
+  };
+
+  const [dragOver, setDragOver] = useState(false);
+  const [downloading, setDownloading] = useState(false);
+
+  const onPick = (e: React.ChangeEvent<HTMLInputElement>) => {
+    const f = e.target.files?.[0];
+    if (f) handleFile(f);
+  };
+
+  const onDrop = (e: React.DragEvent<HTMLDivElement>) => {
+    e.preventDefault();
+    setDragOver(false);
+    if (busy) return;
+    const f = e.dataTransfer.files?.[0];
+    if (!f) return;
+    if (!f.name.toLowerCase().endsWith('.xlsx')) {
+      toast.error('Please drop an .xlsx file');
+      return;
+    }
+    handleFile(f);
+  };
+
+  const handleFile = async (f: File) => {
+    setFile(f);
+    setBusy(true);
+    try {
+      setPreview(await send(true, f));
+    } catch (err: any) {
+      toast.error(err?.response?.data?.error || 'Could not read the file');
+      reset();
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const apply = async () => {
+    if (!file) return;
+    setBusy(true);
+    try {
+      const data = await send(false, file);
+      toast.success(`Leave balances updated for ${data.summary.updated} employee(s)`);
+      reset();
+    } catch (err: any) {
+      toast.error(err?.response?.data?.error || 'Upload failed - nothing was saved');
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const statusStyle: Record<string, string> = {
+    updated: 'bg-emerald-50 text-emerald-700',
+    unchanged: 'bg-neutral-100 text-neutral-600',
+    not_found: 'bg-rose-50 text-rose-700',
+    error: 'bg-rose-50 text-rose-700',
+  };
+
+  return (
+    <Panel>
+      <div className="flex items-start gap-3 mb-5">
+        <div className="w-10 h-10 rounded-xl bg-primary-50 flex items-center justify-center shrink-0">
+          <TableCellsIcon className="w-5 h-5 text-primary-600" />
+        </div>
+        <div>
+          <div className="text-[15px] font-extrabold text-neutral-800">Bulk Update Leave Balances</div>
+          <div className="text-[12px] text-neutral-500 mt-0.5">
+            Update CL/SL, Comp Off and PL for all employees at once using Excel.
+          </div>
+        </div>
+      </div>
+
+      <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
+        {/* Step 1 - Download */}
+        <div className="rounded-2xl border border-neutral-200 bg-neutral-50/60 p-5 flex flex-col">
+          <div className="flex items-center gap-2 mb-2">
+            <span className="w-6 h-6 rounded-full bg-primary-600 text-white text-[11px] font-bold flex items-center justify-center">1</span>
+            <span className="text-[13px] font-bold text-neutral-800">Download current balances</span>
+          </div>
+          <p className="text-[12px] text-neutral-500 leading-relaxed flex-1">
+            Get an Excel file with every active employee's current CL, Comp Off and PL. Edit only the numbers you want to change.
+          </p>
+          <div className="flex flex-wrap gap-1.5 my-3">
+            {['EMP NO', 'NAME', 'CL', 'Comp Off', 'PL'].map((c) => (
+              <span key={c} className="px-2 py-0.5 rounded-md bg-white border border-neutral-200 text-[10px] font-semibold text-neutral-600">{c}</span>
+            ))}
+          </div>
+          <button
+            type="button"
+            onClick={async () => { setDownloading(true); await downloadTemplate(); setDownloading(false); }}
+            disabled={downloading}
+            className="inline-flex items-center justify-center gap-2 w-full rounded-xl bg-primary-600 hover:bg-primary-700 disabled:opacity-60 text-white text-[13px] font-semibold py-2.5 transition-colors"
+          >
+            <ArrowDownTrayIcon className="w-4 h-4" />
+            {downloading ? 'Preparing…' : 'Download Excel'}
+          </button>
+        </div>
+
+        {/* Step 2 - Upload */}
+        <div className="rounded-2xl border border-neutral-200 bg-neutral-50/60 p-5 flex flex-col">
+          <div className="flex items-center gap-2 mb-2">
+            <span className="w-6 h-6 rounded-full bg-primary-600 text-white text-[11px] font-bold flex items-center justify-center">2</span>
+            <span className="text-[13px] font-bold text-neutral-800">Upload the edited file</span>
+          </div>
+          <div
+            onDragOver={(e) => { e.preventDefault(); if (!busy) setDragOver(true); }}
+            onDragLeave={() => setDragOver(false)}
+            onDrop={onDrop}
+            onClick={() => !busy && inputRef.current?.click()}
+            className={`flex-1 min-h-[132px] rounded-xl border-2 border-dashed flex flex-col items-center justify-center text-center px-4 py-5 cursor-pointer transition-colors ${
+              dragOver ? 'border-primary-500 bg-primary-50' : 'border-neutral-300 bg-white hover:border-primary-400 hover:bg-primary-50/40'
+            } ${busy ? 'opacity-60 cursor-wait' : ''}`}
+          >
+            <input ref={inputRef} type="file" accept=".xlsx" onChange={onPick} disabled={busy} className="hidden" />
+            {file ? (
+              <>
+                <DocumentCheckIcon className="w-8 h-8 text-emerald-600 mb-2" />
+                <div className="text-[13px] font-semibold text-neutral-800 break-all">{file.name}</div>
+                <div className="text-[11px] text-neutral-500 mt-1">
+                  {busy ? 'Checking the file…' : 'Click or drop another file to replace'}
+                </div>
+              </>
+            ) : (
+              <>
+                <ArrowUpTrayIcon className="w-8 h-8 text-primary-500 mb-2" />
+                <div className="text-[13px] font-semibold text-neutral-800">
+                  Drag &amp; drop your Excel here, or <span className="text-primary-600 underline">browse</span>
+                </div>
+                <div className="text-[11px] text-neutral-500 mt-1">.xlsx only · you'll see a preview before anything is saved</div>
+              </>
+            )}
+          </div>
+        </div>
+      </div>
+
+      <div className="mt-4 flex items-start gap-2 rounded-xl bg-amber-50 border border-amber-100 px-3 py-2.5 text-[11.5px] text-amber-800">
+        <InformationCircleIcon className="w-4 h-4 shrink-0 mt-0.5" />
+        <span>
+          Values <b>replace</b> the current balance, matched by <b>EMP NO</b>. CL updates the CL/SL balance. Blank cells are left unchanged.
+        </span>
+      </div>
+
+      {preview && (
+        <div className="mt-5">
+          <div className="flex flex-wrap gap-2 text-[12px] font-bold mb-3">
+            <span className="px-2 py-1 rounded bg-emerald-50 text-emerald-700">Will update: {preview.summary.updated}</span>
+            <span className="px-2 py-1 rounded bg-neutral-100 text-neutral-600">No change: {preview.summary.unchanged}</span>
+            <span className="px-2 py-1 rounded bg-rose-50 text-rose-700">Not found: {preview.summary.not_found}</span>
+            <span className="px-2 py-1 rounded bg-rose-50 text-rose-700">Errors: {preview.summary.errors}</span>
+          </div>
+          <div className="max-h-[360px] overflow-auto border border-neutral-200 rounded-lg">
+            <table className="w-full text-[12px]">
+              <thead className="bg-neutral-50 sticky top-0">
+                <tr className="text-left text-neutral-500">
+                  <th className="p-2">Row</th>
+                  <th className="p-2">EMP NO</th>
+                  <th className="p-2">Name</th>
+                  <th className="p-2">Changes (old → new)</th>
+                  <th className="p-2">Status</th>
+                </tr>
+              </thead>
+              <tbody>
+                {preview.results.map((r: any) => (
+                  <tr key={r.row} className="border-t border-neutral-100">
+                    <td className="p-2">{r.row}</td>
+                    <td className="p-2 font-semibold">{r.emp_no}</td>
+                    <td className="p-2">{r.db_name || r.sheet_name}</td>
+                    <td className="p-2">
+                      {r.changes.length
+                        ? r.changes.map((c: any) => `${c.leave_type}: ${fmtBal(c.old)} → ${c.new}`).join(' · ')
+                        : '—'}
+                    </td>
+                    <td className="p-2">
+                      <span className={`px-2 py-0.5 rounded font-bold ${statusStyle[r.status] || ''}`}>{r.status.replace('_', ' ')}</span>
+                      {r.message && <div className="text-[11px] text-amber-700 mt-1">{r.message}</div>}
+                    </td>
+                  </tr>
+                ))}
+              </tbody>
+            </table>
+          </div>
+          <div className="flex gap-3 mt-4">
+            <Button type="button" onClick={apply} disabled={busy || preview.summary.updated === 0}>
+              Confirm &amp; Apply ({preview.summary.updated})
+            </Button>
+            <Button type="button" variant="secondary" onClick={reset} disabled={busy}>Cancel</Button>
+          </div>
+        </div>
+      )}
+    </Panel>
+  );
+};
 
 interface SettingsTabProps {
   employees?: any[];
@@ -208,6 +443,23 @@ const SettingsTab: React.FC<SettingsTabProps> = ({ employees = [] }) => {
     return matched;
   }, [employees, searchQuery, selectedEmpId]);
 
+  // Auto-select while typing: an exact Employee ID match, or the only employee matching the name/ID.
+  useEffect(() => {
+    const q = searchQuery.trim().toLowerCase();
+    if (!q) return;
+    const exact = employees.find((emp) => String(emp.employee_id || "").toLowerCase() === q);
+    const matches = exact
+      ? [exact]
+      : employees.filter((emp) => {
+          const fullName = `${emp.first_name || ""} ${emp.last_name || ""}`.toLowerCase();
+          return fullName.includes(q) || String(emp.employee_id || "").toLowerCase().includes(q);
+        });
+    if (matches.length === 1 && matches[0].employee_id) {
+      const id = String(matches[0].employee_id);
+      if (id !== selectedEmpId) setSelectedEmpId(id);
+    }
+  }, [searchQuery, employees]); // eslint-disable-line react-hooks/exhaustive-deps
+
   return (
     <div className="space-y-6">
       {/* 1. Manage Leave Policies */}
@@ -299,6 +551,9 @@ const SettingsTab: React.FC<SettingsTabProps> = ({ employees = [] }) => {
           </form>
         </Card>
       </Panel>
+
+      {/* 1b. Bulk upload leave balances from Excel */}
+      <BulkLeaveBalanceUpload />
 
       {/* 2. Individual Employee Leave Balances Override */}
       <Panel>

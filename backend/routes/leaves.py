@@ -9,6 +9,7 @@ from utils.compat import send_file
 from io import BytesIO
 from utils.jwt_helper import jwt_required, get_jwt_identity
 from models.user import User
+from middleware.auth import access_level_required
 
 from services.leave_balance_service import (
     update_all_employee_leave_balances
@@ -2192,6 +2193,231 @@ def update_employee_balances(employee_id):
     except Exception as e:
         db.session.rollback()
         return jsonify({"success": False, "error": str(e)}), 500
+
+BULK_BALANCE_COLUMNS = {
+    # Excel header (normalised) -> leave_type stored in employee_leave_balances
+    "cl": "CL/SL",
+    "cl/sl": "CL/SL",
+    "pl": "PL",
+    "comp off": "Comp Off",
+    "compoff": "Comp Off",
+    "comp-off": "Comp Off",
+}
+BULK_EMP_NO_HEADERS = {"emp no", "empno", "emp. no", "emp no.", "employee id", "employee no", "emp id"}
+
+
+def _norm_header(v):
+    return " ".join(str(v or "").replace("\n", " ").split()).strip().lower()
+
+
+def _norm_emp_no(v):
+    if v is None:
+        return ""
+    if isinstance(v, float) and v.is_integer():
+        v = int(v)
+    s = str(v).strip()
+    if s.endswith(".0") and s[:-2].isdigit():
+        s = s[:-2]
+    # Excel drops leading zeros ("00" -> 0), so compare numeric codes without them
+    if s.isdigit():
+        s = s.lstrip("0") or "0"
+    return s
+
+
+@leave_bp.route("/balances/template", methods=["GET"])
+@access_level_required("admin", "hr")
+def download_balance_template():
+    """Current CL/SL, Comp Off and PL balances of every active employee, in the upload format,
+    so HR can edit the numbers and upload the same file back."""
+    from models.leave import EmployeeLeaveBalance
+    from openpyxl.styles import Font, PatternFill
+
+    emps = [e for e in Employee.query.all() if e.employee_id and e.is_active is not False]
+
+    def _emp_sort_key(e):
+        s = str(e.employee_id).strip()
+        return (0, int(s), "") if s.isdigit() else (1, 0, s)
+
+    emps.sort(key=_emp_sort_key)
+
+    bal_map = {}
+    for b in EmployeeLeaveBalance.query.all():
+        bal_map[(b.employee_id, (b.leave_type or "").strip().lower())] = b.available
+
+    def _bal(emp, ltype):
+        # No balance row yet -> blank cell, which the upload treats as "leave unchanged"
+        v = bal_map.get((emp.id, ltype.lower()))
+        return float(v) if v is not None else None
+
+    wb = Workbook()
+    ws = wb.active
+    ws.title = "Leave Balances"
+    ws.append(["Sr.No", "EMP NO", "NAME", "DEPARTMENT", "Designation", "DOJ", "CL", "Comp Off", "PL"])
+    for cell in ws[1]:
+        cell.font = Font(bold=True)
+        cell.fill = PatternFill("solid", fgColor="D9E1F2")
+    for i, e in enumerate(emps, start=1):
+        emp_no = str(e.employee_id).strip()
+        ws.append([
+            i,
+            int(emp_no) if emp_no.isdigit() else emp_no,
+            f"{e.first_name or ''} {e.last_name or ''}".strip(),
+            e.department or "",
+            e.designation or "",
+            e.joining_date.strftime("%d-%b-%y") if e.joining_date else "",
+            _bal(e, "CL/SL"),
+            _bal(e, "Comp Off"),
+            _bal(e, "PL"),
+        ])
+    for col, width in zip("ABCDEFGHI", (7, 9, 26, 22, 24, 11, 8, 10, 8)):
+        ws.column_dimensions[col].width = width
+    ws.freeze_panes = "A2"
+
+    out = BytesIO()
+    wb.save(out)
+    out.seek(0)
+    return send_file(
+        out,
+        as_attachment=True,
+        download_name=f"leave_balances_{datetime.now().strftime('%Y-%m-%d')}.xlsx",
+        mimetype="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+    )
+
+
+@leave_bp.route("/balances/upload", methods=["POST"])
+@access_level_required("admin", "hr")
+def upload_leave_balances():
+    """Bulk REPLACE CL/SL, PL and Comp Off balances from an Excel sheet, matched by EMP NO.
+    ?dry_run=1 only returns the preview; otherwise everything is saved in one transaction."""
+    from openpyxl import load_workbook
+    from models.leave import EmployeeLeaveBalance
+
+    dry_run = str(request.args.get("dry_run", "")).lower() in ("1", "true", "yes")
+    file = request.files.get("file") if request.files else None
+    if not file or not (file.filename or "").lower().endswith(".xlsx"):
+        return jsonify({"success": False, "error": "Please upload an .xlsx file"}), 400
+
+    try:
+        ws = load_workbook(BytesIO(file.read()), data_only=True, read_only=True).active
+        rows = list(ws.iter_rows(values_only=True))
+    except Exception as e:
+        return jsonify({"success": False, "error": f"Could not read Excel file: {e}"}), 400
+
+    # Find the header row (first row that has an EMP NO column) within the first 10 rows
+    header_idx, emp_col, name_col, leave_cols = None, None, None, {}
+    for i, row in enumerate(rows[:10]):
+        heads = [_norm_header(c) for c in row]
+        if any(h in BULK_EMP_NO_HEADERS for h in heads):
+            header_idx = i
+            for j, h in enumerate(heads):
+                if h in BULK_EMP_NO_HEADERS and emp_col is None:
+                    emp_col = j
+                elif h == "name" and name_col is None:
+                    name_col = j
+                elif h in BULK_BALANCE_COLUMNS:
+                    leave_cols[j] = BULK_BALANCE_COLUMNS[h]
+            break
+    if header_idx is None:
+        return jsonify({"success": False, "error": "Header row with 'EMP NO' not found"}), 400
+    if not leave_cols:
+        return jsonify({"success": False, "error": "No leave columns found (expected CL, Comp Off, PL)"}), 400
+
+    # Active employees are added last so they win if two codes look alike after dropping zeros (e.g. "00" vs "000")
+    employees = {}
+    for e in sorted(Employee.query.all(), key=lambda x: x.is_active is not False):
+        if e.employee_id:
+            employees[_norm_emp_no(str(e.employee_id))] = e
+    seen, results = set(), []
+    summary = {"updated": 0, "unchanged": 0, "not_found": 0, "errors": 0}
+
+    try:
+        for r_i, row in enumerate(rows[header_idx + 1:], start=header_idx + 2):
+            emp_no = _norm_emp_no(row[emp_col] if emp_col < len(row) else None)
+            if not emp_no:
+                continue  # blank line
+            sheet_name = str(row[name_col]).strip() if name_col is not None and name_col < len(row) and row[name_col] else ""
+            entry = {"row": r_i, "emp_no": emp_no, "sheet_name": sheet_name, "changes": [], "status": "", "message": ""}
+
+            if emp_no in seen:
+                entry.update(status="error", message="Duplicate EMP NO in sheet - skipped")
+                summary["errors"] += 1
+                results.append(entry)
+                continue
+            seen.add(emp_no)
+
+            emp = employees.get(emp_no)
+            if not emp:
+                entry.update(status="not_found", message="EMP NO not found in PeopleHub")
+                summary["not_found"] += 1
+                results.append(entry)
+                continue
+            entry["db_name"] = f"{emp.first_name or ''} {emp.last_name or ''}".strip()
+
+            values, bad = {}, []
+            for col, ltype in leave_cols.items():
+                raw = row[col] if col < len(row) else None
+                if raw is None or str(raw).strip() == "":
+                    continue  # blank cell = leave this balance as it is
+                try:
+                    val = float(raw)
+                    if val < 0:
+                        raise ValueError
+                    values[ltype] = val
+                except (TypeError, ValueError):
+                    bad.append(f"{ltype}='{raw}'")
+            if bad:
+                entry.update(status="error", message="Invalid value: " + ", ".join(bad))
+                summary["errors"] += 1
+                results.append(entry)
+                continue
+
+            existing = {
+                (b.leave_type or "").strip().lower(): b
+                for b in EmployeeLeaveBalance.query.filter_by(employee_id=emp.id).all()
+            }
+            for ltype, val in values.items():
+                bal = existing.get(ltype.lower())
+                old = bal.available if bal else None
+                if old is not None and float(old) == val:
+                    continue
+                entry["changes"].append({"leave_type": ltype, "old": old, "new": val})
+                if not dry_run:
+                    if bal:
+                        bal.available = val
+                    else:
+                        db.session.add(EmployeeLeaveBalance(employee_id=emp.id, leave_type=ltype, available=val))
+                    # keep legacy employee columns in sync
+                    if ltype == "CL/SL":
+                        emp.casual_leave = val
+                    elif ltype == "PL":
+                        emp.privilege_leave = val
+
+            if entry["changes"]:
+                entry["status"] = "updated"
+                summary["updated"] += 1
+            else:
+                entry["status"] = "unchanged"
+                summary["unchanged"] += 1
+            if sheet_name and entry["db_name"] and sheet_name.split()[0].lower() not in entry["db_name"].lower():
+                entry["message"] = f"Name differs: DB has '{entry['db_name']}'"
+            results.append(entry)
+
+        if dry_run:
+            db.session.rollback()
+        else:
+            db.session.commit()
+    except Exception as e:
+        db.session.rollback()
+        return jsonify({"success": False, "error": str(e)}), 500
+
+    return jsonify({
+        "success": True,
+        "dry_run": dry_run,
+        "columns": sorted(set(leave_cols.values())),
+        "summary": summary,
+        "results": results,
+    }), 200
+
 
 @leave_bp.route("/resolve-absent", methods=["POST"])
 def resolve_absent():
