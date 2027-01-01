@@ -48,7 +48,8 @@ const EmployeeClarificationModal: React.FC<EmployeeClarificationModalProps> = ({
           // }
 
 
-          const filtered = data.filter((b: any) => b.leave_type && b.leave_type.toLowerCase() !== 'permission');
+          // Comp Off is stored as a balance only (set via bulk upload); it is not an applicable leave type yet.
+          const filtered = data.filter((b: any) => b.leave_type && !['permission', 'comp off'].includes(b.leave_type.toLowerCase()));
           setBalances(filtered);
           if (filtered.length > 0) {
             setLeaveType(filtered[0].leave_type);

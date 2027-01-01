@@ -2832,13 +2832,15 @@ def get_team_attendance_by_id(team_id):
             is_half_day_leave = leave and leave.total_days is not None and float(leave.total_days) <= 0.5
 
             status = "Absent"
-            if attendance:
-                if attendance.check_out:
+            has_check_in = bool(attendance and (attendance.check_in or attendance.card_check_in))
+            has_check_out = bool(attendance and (attendance.check_out or attendance.card_check_out))
+            if has_check_in or (attendance and attendance.status in ("Present", "Checked Out", "Half Day", "Checked In")):
+                if has_check_out:
                     if is_half_day_leave:
                         status = "Leave"
                     else:
                         status = "Checked Out"
-                else:
+                elif has_check_in or (attendance and attendance.status in ("Present", "Checked In")):
                     status = "Checked In"
             elif leave:
                 status = "Leave"
